@@ -1,0 +1,92 @@
+using System;
+using UnityEngine;
+using VContainer;
+
+// ダメージ1回分の情報
+public struct DamageInfo
+{
+    public float amount;       // 減らす体力
+    public Vector3 point;      // ダメージを受けた位置(壊れる時の割れ始めの点などに使う)
+    public GameObject source;  // ぶつかってきた物(無ければnull)
+}
+
+// 体力。物・客・プレイヤーで共通に使う
+// 体力が減る原因(衝撃・爆発・攻撃など)や、0になった時に何が起きるか(割れる・気絶する等)は他のコンポーネントが決める
+//   ・減らす側: ImpactDamage(衝突)など → ApplyDamage を呼ぶ
+//   ・0になった時: Died イベントを受け取る(Breakableなら割れる)
+// 最後にダメージを受けてから regenDelay 秒たつと、毎秒 regenPerSecond ずつ自然回復する(処理はHealthServiceがまとめて行う)
+[DisallowMultipleComponent]
+public class Health : MonoBehaviour
+{
+    public float maxHealth = 3f;
+    [Tooltip("1秒あたりの自然回復量。0なら回復しない")]
+    public float regenPerSecond = 0.2f;
+    [Tooltip("最後にダメージを受けてから、回復が始まるまでの秒数")]
+    public float regenDelay = 5f;
+
+    public float Current { get; private set; }
+    public float Ratio => maxHealth > 0f ? Current / maxHealth : 0f;
+    public bool IsDead { get; private set; }
+    public float LastDamageTime { get; private set; } = float.NegativeInfinity;
+    public HealthService Service => service;
+
+    public event Action<Health, DamageInfo> Damaged;
+    public event Action<Health, DamageInfo> Died;
+
+    // 回復が必要な状態か(HealthServiceが回復させる対象かどうか)
+    internal bool NeedsRegen => !IsDead && regenPerSecond > 0f && Current < maxHealth;
+
+    HealthService service;
+
+    // VContainerが呼ぶ。後から生まれた物(破片など)には、親が自分のサービスを渡して呼ぶ
+    [Inject]
+    public void Construct(HealthService healthService)
+    {
+        service = healthService;
+        service?.Track(this);
+    }
+
+    void Awake()
+    {
+        Current = maxHealth;
+    }
+
+    void OnDestroy()
+    {
+        service?.Untrack(this);
+    }
+
+    // maxHealthなどを書き換えた後や、1日の切り替わりなどで全回復させる
+    public void ResetToFull()
+    {
+        IsDead = false;
+        Current = maxHealth;
+        service?.Untrack(this);
+    }
+
+    public void ApplyDamage(DamageInfo info)
+    {
+        if (IsDead || info.amount <= 0f) return;
+
+        Current = Mathf.Max(0f, Current - info.amount);
+        LastDamageTime = Time.time;
+        Damaged?.Invoke(this, info);
+
+        if (Current <= 0f)
+        {
+            IsDead = true;
+            service?.Untrack(this);
+            Died?.Invoke(this, info);
+        }
+        else
+        {
+            service?.Track(this); // 減ったので回復の対象にする
+        }
+    }
+
+    public void Heal(float amount)
+    {
+        if (IsDead || amount <= 0f) return;
+        Current = Mathf.Min(maxHealth, Current + amount);
+    }
+}

@@ -1,0 +1,81 @@
+# 05. 調整できる数値・性能・今後の課題
+
+## Breakable
+
+| 項目 | 既定 | 意味 |
+|---|---|---|
+| fragmentMaterial | Wood | プロファイル未設定時の既定値を選ぶ |
+| profile | なし | `FractureMaterialProfile` アセット(Create > Chaos Hotel > Fracture Material Profile) |
+| fragmentCount | 6 | 1回の破壊での破片数(ボロノイの種の数) |
+| maxSplitDepth | 2 | 元の物体から数えて何回まで割れるか |
+| minSplitSize | 0.5 | 一番長い辺がこれ以上の破片だけ再分割できる |
+| minFragmentVolume | 0.001 | これ未満の破片は生成しない(10cm角)。ガラスは対象外 |
+
+
+## Health / ImpactDamage
+
+| 項目 | 既定 | 意味 |
+|---|---|---|
+| maxHealth | 3 | 最大体力 |
+| regenPerSecond | 0.2 | 毎秒の自然回復量(0で回復しない) |
+| regenDelay | 5 | 最後のダメージから回復が始まるまでの秒数 |
+| damageThreshold | 1 | これ以下の衝撃(N·s)はノーダメージ |
+| damageScale | 1 | しきい値を超えた衝撃1あたりのダメージ |
+| instantKillImpulse | 0 | これ以上の衝撃なら一撃で0(0で無効) |
+| spawnGraceTime | 1.0 | 生成直後に衝撃を無視する秒数(再分割できる破片は0.15) |
+
+## FractureMaterialProfile の既定値
+
+| | 木 | 石 | ガラス |
+|---|---|---|---|
+| 割れ方 | Voronoi | Voronoi | GlassPanel |
+| explosionForce | 3 | 0.1 | 6 |
+| blastRadius | 0.5 | 0.1 | 0.8 |
+| drag | 0.3 | 1 | 0.2 |
+| grainStretch | 4 | 1 | 1 |
+| density | 15 | 40 | 8 |
+
+## StructuralMember
+
+| 項目 | 既定 | 意味 |
+|---|---|---|
+| isAnchor | false | 基礎として固定(支えの起点になる) |
+| collapse | Small | 小さく: 支えが全部消えたら落ちる / 大きく: 支えが1つでも消えたら落ちる |
+| pullable | true | プレイヤーが掴んで引き抜けるか |
+| showGizmo | true | Play中、Scene ビューに支えの状態を表示 |
+
+コード内の定数: 接触とみなす隙間3cm(`StructureGraph.ContactTolerance`)、横付けの段数2(`MaxLateralHops`)、落ちるまでのきしみ0.15〜0.45秒(`StructureService`)。
+
+## 破片
+
+| 項目 | 既定 | 意味 |
+|---|---|---|
+| FractureService.MaxBreaksPerFrame | 20 | 1フレームに処理する破壊の数 |
+| FractureService.MaxDebris | 500 | シーンに残せる破片の数。超えたら古い順に消す |
+
+破片が消える時は、その破片のメッシュ(見た目用・当たり判定用)も破棄する。マテリアルは1回の破壊で1つを全破片で共有し、使っている破片が全部消えたら破棄する(`FragmentResources`)。
+
+## 性能の考え方
+
+| 処理 | どこで | コスト |
+|---|---|---|
+| 衝撃の判定 | 物理コールバック | 力積の大きさを比べるだけ |
+| ボロノイの切り出し | Burstジョブ(並列) | 主な負荷。メインスレッドは待たない |
+| Mesh作成・入れ替え | メインスレッド | 破片数 × 頂点数 |
+| 凸コライダーの生成 | メインスレッド(Unity内部) | 破片が多いと目立つ。今後 `Physics.BakeMesh` をジョブ化 |
+| 破壊の件数 | FractureService | 1フレーム最大20件 |
+| 構造の再計算 | StructureService | グラフが変わったフレームだけ O(N) |
+| 残っている破片 | FractureService | 500個まで。古い順に消し、メッシュ・マテリアルも破棄 |
+| 立っている部材 | Kinematic | 物理エンジンの負荷ほぼ無し |
+
+計測は Profiler の CPU Usage で「Scripts」と「Physics」を見る。Burst化の前後で Scripts のスパイクが大きく減ったことを確認済み。
+
+## 今後の課題
+
+- コライダー生成(`Physics.BakeMesh`)のジョブ化
+- 破片のプール(生成・破棄のGC負荷を減らす)
+- 破片の上限で消す時に、遠い・小さい物を優先する/縮みながら消す
+- ガラスの元UVの引き継ぎ
+- 構造グラフ: OBB判定、島ごとにまとめて落とす
+- 1日の切り替わりで体力を全回復(`Health.ResetToFull()`)
+- 「きしみ」の音とパーティクル(現在は震えるだけ)
