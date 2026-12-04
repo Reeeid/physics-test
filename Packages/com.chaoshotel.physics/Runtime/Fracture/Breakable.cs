@@ -2,6 +2,7 @@ using System.Collections;
 using System.Collections.Generic;
 using Unity.Collections;
 using Unity.Jobs;
+using Unity.Profiling;
 using UnityEngine;
 using VContainer;
 using ChaosHotel.Physics.Damage;
@@ -349,6 +350,11 @@ namespace ChaosHotel.Physics.Fracture
             return Mathf.Clamp(Mathf.RoundToInt(n), min, max);
         }
 
+        // プロファイラの目印(割れる処理のどの段階が重いかを見分ける)
+        static readonly ProfilerMarker CompleteMarker = new ProfilerMarker("Chaos.Breakable.Complete");
+        static readonly ProfilerMarker BakeMarker = new ProfilerMarker("Chaos.Breakable.StartBaking");
+        static readonly ProfilerMarker SpawnMarker = new ProfilerMarker("Chaos.Breakable.Spawn");
+
         // 割れる処理を1段階だけ進める。ジョブがまだ終わっていなければ何もしない
         // FractureService が、1フレームの時間の予算内で呼ぶ(1回の呼び出しで重い処理は1段階分だけ)
         internal StepResult StepBreak()
@@ -360,9 +366,12 @@ namespace ChaosHotel.Physics.Fracture
                     VoronoiFractureTask.ChipRequest? chip = null;
                     if (context.chipRadius > 0f)
                         chip = new VoronoiFractureTask.ChipRequest { impactPoint = context.impactPoint, radius = context.chipRadius };
-                    var pieces = pendingTask.Complete(context.volumeAtBreak, minFragmentVolume, context.worldToSolid, chip, out var parts);
+                    List<FracturePiece> pieces;
+                    List<FracturePart> parts;
+                    using (CompleteMarker.Auto())
+                        pieces = pendingTask.Complete(context.volumeAtBreak, minFragmentVolume, context.worldToSolid, chip, out parts);
                     pendingTask = null;
-                    StartBaking(pieces, parts);
+                    using (BakeMarker.Auto()) StartBaking(pieces, parts);
                     return StepResult.Progressed;
 
                 case Stage.Baking:
@@ -371,8 +380,11 @@ namespace ChaosHotel.Physics.Fracture
                     bakeIds.Dispose();
 
                     // 全部そろってから、元の物体と破片を同じフレームで一斉に入れ替える
-                    SpawnPieces(pendingPieces, pendingColliders, context);
-                    if (pendingParts != null && pendingParts.Count > 0) SpawnParts(pendingParts, context);
+                    using (SpawnMarker.Auto())
+                    {
+                        SpawnPieces(pendingPieces, pendingColliders, context);
+                        if (pendingParts != null && pendingParts.Count > 0) SpawnParts(pendingParts, context);
+                    }
                     pendingPieces = null; // 破片に渡したので、OnDestroy で破棄しないように
                     pendingColliders = null;
                     pendingParts = null;

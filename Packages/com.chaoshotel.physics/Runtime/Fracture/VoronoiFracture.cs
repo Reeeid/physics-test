@@ -2,6 +2,7 @@ using System.Collections.Generic;
 using Unity.Collections;
 using Unity.Jobs;
 using Unity.Mathematics;
+using Unity.Profiling;
 using UnityEngine;
 using Random = UnityEngine.Random; // Unity.MathematicsにもRandomがあるので、こちらを使うと明示する
 
@@ -339,6 +340,8 @@ namespace ChaosHotel.Physics.Fracture
 
         static long Key(int cell, int source) => ((long)cell << 32) | (uint)source;
 
+        static readonly ProfilerMarker BuildBodyMarker = new ProfilerMarker("Chaos.Voronoi.BuildBody");
+
         // セルの集まりを1つの物にする。各三角形の「向こう側」を、この物の中の切れ端の番号に読み替えてから ConvexBodyBuilder に渡す
         //   ソースの面(face の印):  -1 / -2 はそのまま。0以上 = 前回の別の凸の塊 s' との境目
         //                           → 同じセルの (セル, s') の切れ端がこの物の中にあれば境目(見えない)、無ければ見える切り口
@@ -361,6 +364,7 @@ namespace ChaosHotel.Physics.Fracture
                 return FractureVertex.CutFace;
             }
 
+            using var _ = BuildBodyMarker.Auto();
             var input = new List<ConvexBodyBuilder.Slice>(members.Count);
             foreach (int i in members)
             {

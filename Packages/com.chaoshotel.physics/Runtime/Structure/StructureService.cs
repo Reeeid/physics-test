@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using Unity.Profiling;
 using UnityEngine;
 using VContainer.Unity;
 
@@ -78,10 +79,14 @@ namespace ChaosHotel.Physics.Structure
             dirty = true; // 支えが1つ減った → 次のTickでたどり直す
         }
 
+        static readonly ProfilerMarker DiscoverMarker = new ProfilerMarker("Chaos.Structure.Discover");
+        static readonly ProfilerMarker SolveMarker = new ProfilerMarker("Chaos.Structure.Solve");
+
         public void Tick()
         {
             if (pendingDiscovery.Count > 0)
             {
+                using var _ = DiscoverMarker.Auto();
                 foreach (var member in pendingDiscovery)
                     if (member != null && member.node != null) graph.Discover(member.node); // 全レイヤーを調べる
                 pendingDiscovery.Clear();
@@ -92,7 +97,7 @@ namespace ChaosHotel.Physics.Structure
             if (!dirty) return;
             dirty = false;
 
-            graph.Solve();
+            using (SolveMarker.Auto()) graph.Solve();
             foreach (var n in graph.Nodes)
             {
                 if (!n.ShouldFall || n.member.fallScheduled) continue;

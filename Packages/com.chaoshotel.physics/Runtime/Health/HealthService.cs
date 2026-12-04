@@ -30,8 +30,11 @@ namespace ChaosHotel.Physics.Damage
         // ImpactDamage が、そのフレーム最初の衝突で呼ぶ
         internal void QueueImpact(ImpactDamage impact) => pendingImpacts.Add(impact);
 
+        static readonly Unity.Profiling.ProfilerMarker TickMarker = new Unity.Profiling.ProfilerMarker("Chaos.Health.Tick");
+
         public void Tick()
         {
+            using var _ = TickMarker.Auto();
             ResolveImpacts();
             Regenerate();
         }

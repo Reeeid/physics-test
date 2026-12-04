@@ -87,6 +87,7 @@
 | 衝撃の判定 | 物理コールバック(Enter のみ)+ HealthService | コールバックは足し算だけ。ダメージはぶつかった物だけ Tick で1回 |
 | ボロノイの切り出し | Burstジョブ(並列) | 主な負荷。メインスレッドは待たない |
 | Mesh作成・入れ替え | メインスレッド | 破片数 × 頂点数 |
+| 凸の塊のまとめ直し | `ConvexBodyBuilder.Build`(メインスレッド) | 隣の組ごとに1回だけ判定。穴だらけの石の壁に25発撃って、1フレーム数ms(直す前は1回 7 秒かかった。→ [02 §5](02_voronoi_fracture.md)) |
 | 凸コライダーの生成 | `ColliderBaker`(ジョブで並列に cook) | 入れ替えのフレームでは入れるだけ。破片39個で 4.8ms → 0.2ms(メインスレッド) |
 | 破壊の件数 | FractureService | 始めるのは1フレーム最大20件。進めるのは1フレーム2msまで |
 | 構造の再計算 | StructureService | グラフが変わったフレームだけ O(N) |
@@ -94,6 +95,9 @@
 | 立っている部材 | Kinematic | 物理エンジンの負荷ほぼ無し |
 
 計測は Profiler の CPU Usage で「Scripts」と「Physics」を見る。Burst化の前後で Scripts のスパイクが大きく減ったことを確認済み。
+
+重い所を見分けるための目印(ProfilerMarker)が付いている。Hierarchy に次の名前で出る:
+`Chaos.Fracture.Step` / `Chaos.Fracture.Begin`(FractureService)、`Chaos.Breakable.Complete` / `StartBaking` / `Spawn`(割れる各段階)、`Chaos.Voronoi.BuildBody`、`Chaos.Convex.Merge` / `Output`(凸の塊のまとめ直し)、`Chaos.Structure.Discover` / `Solve`、`Chaos.Health.Tick`
 
 ## 今後の課題
 

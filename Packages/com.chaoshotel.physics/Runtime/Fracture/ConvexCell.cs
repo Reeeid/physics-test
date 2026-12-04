@@ -1,5 +1,6 @@
 using System.Collections.Generic;
 using Unity.Mathematics;
+using Unity.Profiling;
 using UnityEngine;
 
 namespace ChaosHotel.Physics.Fracture
@@ -56,12 +57,34 @@ namespace ChaosHotel.Physics.Fracture
             public float volume;
             public Vector3 centroid;
             public bool alive = true;
+            public int version;          // 中身が変わるたびに増やす(「統合できなかった組」の覚え書きを無効にするため)
+
+            // 統合の判定に使う形(面の平面と頂点)。中身が変わったら作り直す
+            public List<FacePlane> planes;
+            public List<Vector3> points;
+        }
+
+        // 凸の塊の面1枚(同じ平面に乗っている三角形をまとめたもの)
+        // 切り出しを繰り返すと、1枚の面が細い三角形にたくさん割れる。細い三角形1枚から向きを計算すると誤差が大きく、
+        // 遠くの頂点が「平面の外にはみ出している」と誤判定されて統合できなくなる(凸の塊が増え続け、判定も重くなる)。
+        // 面積で重み付けして平均した平面を使えば、細い三角形の誤差はほぼ消える
+        sealed class FacePlane
+        {
+            public Vector3 normalSum;    // 面積 × 法線 の合計
+            public float dSum;           // 面積 × 原点からの距離 の合計
+            public float area;
+            public Vector3 normal;
+            public float d;
+            public readonly List<int> targets = new List<int>(); // この面の三角形の向こう側(重複なし。-1 / -2 / 切れ端の番号)
         }
 
         // 切れ端をまとめて1つの物にする
         //   1. くっつけても凸のままの隣同士を1つの凸の塊に統合する(当たり判定の数を減らす)
         //      穴から遠い所は元の形と同じく凸なので、ほとんどが1つに戻る。穴の周りだけが分かれたまま残る
         //   2. 凸の塊同士の境目の面は外から見えないので、見た目のメッシュには入れない
+        static readonly ProfilerMarker MergeMarker = new ProfilerMarker("Chaos.Convex.Merge");
+        static readonly ProfilerMarker OutputMarker = new ProfilerMarker("Chaos.Convex.Output");
+
         public static Body Build(List<Slice> slices, Matrix4x4 worldToSolid)
         {
             int n = slices.Count;
@@ -78,28 +101,47 @@ namespace ChaosHotel.Physics.Fracture
             }
 
             // 1. 統合: 隣り合う(境目の面を持つ)2つが、くっつけても凸なら1つにする。統合できなくなるまで繰り返す
+            //    判定は「隣のグループ1つにつき1回」。統合できなかった組は、どちらかの中身が変わるまで判定し直さない
+            //    (以前は境目の三角形1枚ごとに同じ組を何度も判定していて、凸の塊が多い物で数秒かかった)
+            var mergeScope = MergeMarker.Auto();
+            var failed = new Dictionary<long, (int, int)>(); // (小さい番号, 大きい番号) → 失敗した時の両者の version
+            var neighbors = new List<int>();
             bool mergedAny = true;
-            for (int pass = 0; mergedAny && pass < n; pass++)
+            while (mergedAny)
             {
                 mergedAny = false;
                 for (int a = 0; a < groups.Count; a++)
                 {
                     var ga = groups[a];
                     if (!ga.alive) continue;
-                    for (int t = 0; t < ga.targets.Count; t++)
-                    {
-                        int target = ga.targets[t];
-                        if (target < 0) continue;
-                        int b = groupOf[target];
-                        if (b == a || !groups[b].alive) continue;
-                        if (!CanMerge(ga, a, groups[b], b, groupOf)) continue;
 
-                        Merge(ga, a, groups[b], b, groupOf);
-                        mergedAny = true;
-                        break; // ga の中身が変わったので、最初から見直す
+                    bool mergedHere = true;
+                    while (mergedHere) // a が大きくなったら、新しくできた隣も含めて見直す
+                    {
+                        mergedHere = false;
+                        CollectNeighbors(ga, a, groups, groupOf, neighbors);
+                        foreach (int b in neighbors)
+                        {
+                            var gb = groups[b];
+                            long key = a < b ? ((long)a << 32) | (uint)b : ((long)b << 32) | (uint)a;
+                            var versions = a < b ? (ga.version, gb.version) : (gb.version, ga.version);
+                            if (failed.TryGetValue(key, out var seen) && seen == versions) continue;
+
+                            if (!CanMerge(ga, a, gb, b, groupOf))
+                            {
+                                failed[key] = versions;
+                                continue;
+                            }
+                            Merge(ga, a, gb, b, groupOf);
+                            mergedAny = mergedHere = true;
+                            break;
+                        }
                     }
                 }
             }
+
+            mergeScope.Dispose();
+            using var outputScope = OutputMarker.Auto();
 
             // 2. 残ったグループに番号を振り直す
             var finalIndex = new int[groups.Count];
@@ -154,37 +196,90 @@ namespace ChaosHotel.Physics.Fracture
             };
         }
 
+        // a の隣(境目の面を持つ、生きている別のグループ)を重複なしで集める
+        static void CollectNeighbors(Group a, int ia, List<Group> groups, int[] groupOf, List<int> result)
+        {
+            result.Clear();
+            foreach (int target in a.targets)
+            {
+                if (target < 0) continue;
+                int b = groupOf[target];
+                if (b == ia || !groups[b].alive || result.Contains(b)) continue;
+                result.Add(b);
+            }
+        }
+
         // a と b をくっつけても凸か: a の外側の面(b との境目以外)の平面の外に b の頂点が出ず、逆も同じなら凸
         // (へこんだ L 字なら、a の上の面の平面より上に b がはみ出すので統合しない)
         static bool CanMerge(Group a, int ia, Group b, int ib, int[] groupOf)
         {
-            return InsideFaces(a, ib, b, ia, groupOf) && InsideFaces(b, ia, a, ib, groupOf);
+            EnsureShape(a);
+            EnsureShape(b);
+            return InsideFaces(a, ib, b, groupOf) && InsideFaces(b, ia, a, groupOf);
         }
 
-        // owner の面(other との境目を除く)の平面の内側に、other の頂点(owner との境目を除く三角形の頂点)が全部あるか
-        static bool InsideFaces(Group owner, int otherIndex, Group other, int ownerIndex, int[] groupOf)
+        // owner の面(other との境目の面を除く)の平面の内側に、other の頂点が全部あるか
+        // 境目の面の頂点は owner の面の上にあるので、他の平面の内側に必ず入る(除かなくてよい)
+        static bool InsideFaces(Group owner, int otherIndex, Group other, int[] groupOf)
         {
-            for (int t = 0; t < owner.targets.Count; t++)
+            foreach (var plane in owner.planes)
             {
-                int target = owner.targets[t];
-                if (target >= 0 && groupOf[target] == otherIndex) continue; // 境目の面(くっつく面)
-
-                Vector3 a = owner.triangles[t * 3].position, b = owner.triangles[t * 3 + 1].position, c = owner.triangles[t * 3 + 2].position;
-                Vector3 normal = Vector3.Cross(b - a, c - a);
-                if (normal.sqrMagnitude < 1e-12f) continue; // 潰れた三角形は向きが決まらない
-                normal.Normalize();
-                if (Vector3.Dot(normal, a - owner.centroid) < 0f) normal = -normal; // 凸なので、重心から外を向く方が外向き
-                float d = Vector3.Dot(normal, a);
-
-                for (int u = 0; u < other.targets.Count; u++)
-                {
-                    int ot = other.targets[u];
-                    if (ot >= 0 && groupOf[ot] == ownerIndex) continue;
-                    for (int k = 0; k < 3; k++)
-                        if (Vector3.Dot(normal, other.triangles[u * 3 + k].position) - d > ConvexEpsilon) return false;
-                }
+                if (IsBoundaryWith(plane, otherIndex, groupOf)) continue; // くっつく面
+                foreach (var p in other.points)
+                    if (Vector3.Dot(plane.normal, p) - plane.d > ConvexEpsilon) return false;
             }
             return true;
+        }
+
+        // 面の三角形が全部 other との境目なら、くっつく面。一部でも別の物(表面・切り口・第三の塊)に面していれば、
+        // くっつけた後も外側の面として残るので、判定に使う(その場合 other がはみ出していれば凸にならない)
+        static bool IsBoundaryWith(FacePlane plane, int otherIndex, int[] groupOf)
+        {
+            foreach (int target in plane.targets)
+                if (target < 0 || groupOf[target] != otherIndex) return false;
+            return true;
+        }
+
+        // 判定用の形を作る: 三角形を平面ごとにまとめ(向きは重心から外向き)、頂点は重複を除く
+        static void EnsureShape(Group g)
+        {
+            if (g.planes != null) return;
+            g.planes = new List<FacePlane>();
+            g.points = new List<Vector3>();
+            var seen = new HashSet<Vector3Int>();
+
+            for (int t = 0; t < g.targets.Count; t++)
+            {
+                Vector3 a = g.triangles[t * 3].position, b = g.triangles[t * 3 + 1].position, c = g.triangles[t * 3 + 2].position;
+                foreach (var p in new[] { a, b, c })
+                    if (seen.Add(Vector3Int.RoundToInt(p * 10000f))) g.points.Add(p); // 0.1mm 単位で同じ点をまとめる
+
+                Vector3 cross = Vector3.Cross(b - a, c - a);
+                float area = cross.magnitude * 0.5f;
+                if (area < 1e-9f) continue; // 潰れた三角形は向きが決まらない
+                Vector3 normal = cross / (area * 2f);
+                if (Vector3.Dot(normal, (a + b + c) / 3f - g.centroid) < 0f) normal = -normal; // 凸なので、重心から外を向く方が外向き
+                float d = Vector3.Dot(normal, a);
+
+                FacePlane face = null;
+                foreach (var plane in g.planes)
+                {
+                    Vector3 n = plane.normalSum.normalized;
+                    if (Vector3.Dot(n, normal) > 0.999f && Mathf.Abs(plane.dSum / plane.area - d) < 0.001f) { face = plane; break; }
+                }
+                if (face == null) g.planes.Add(face = new FacePlane());
+                face.normalSum += normal * area;
+                face.dSum += d * area;
+                face.area += area;
+                int target = g.targets[t];
+                if (!face.targets.Contains(target)) face.targets.Add(target);
+            }
+
+            foreach (var plane in g.planes)
+            {
+                plane.normal = plane.normalSum.normalized;
+                plane.d = plane.dSum / plane.area;
+            }
         }
 
         // b を a に吸収する。2つの境目の面は内部になるので消す
@@ -213,7 +308,12 @@ namespace ChaosHotel.Physics.Fracture
             a.volume = volume;
             a.triangles = tris;
             a.targets = targets;
+            a.planes = null; // 形が変わったので判定用の形は作り直す
+            a.points = null;
+            a.version++;
             b.alive = false;
+            b.planes = null;
+            b.points = null;
             b.triangles = null;
             b.targets = null;
         }

@@ -1,5 +1,6 @@
 using System.Collections.Generic;
 using System.Diagnostics;
+using Unity.Profiling;
 using Object = UnityEngine.Object;
 using VContainer.Unity;
 
@@ -34,17 +35,21 @@ namespace ChaosHotel.Physics.Fracture
         // Breakable.BeginBreak が呼ぶ。以降の段階をこのサービスが進める
         internal void TrackInFlight(Breakable target) => inFlight.Add(target);
 
+        // プロファイラで重い所を見分けるための目印(Unity の Profiler に Chaos.～ の名前で出る。計測しない時はほぼ無料)
+        static readonly ProfilerMarker StepMarker = new ProfilerMarker("Chaos.Fracture.Step");
+        static readonly ProfilerMarker BeginMarker = new ProfilerMarker("Chaos.Fracture.Begin");
+
         public void Tick()
         {
             // 先に、前のフレームまでに始めた物を進める(ジョブはその間にワーカースレッドで進んでいる)
-            StepInFlight();
+            using (StepMarker.Auto()) StepInFlight();
 
             int started = 0;
             while (started < MaxBreaksPerFrame && queue.Count > 0)
             {
                 var target = queue.Dequeue();
                 if (target == null) continue; // 順番待ちの間に消えた(別の破壊に巻き込まれた等)
-                target.BeginBreak();
+                using (BeginMarker.Auto()) target.BeginBreak();
                 started++;
             }
         }
