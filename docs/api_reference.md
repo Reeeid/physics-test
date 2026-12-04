@@ -82,39 +82,43 @@
 - プロパティ: `IsBroken`、`Profile`、`Health`
 - `[Inject] Construct(FractureService, HealthService)`。FractureService が渡されていなければ、Start と割れる時に `ChaosPhysicsServices.Fracture` から拾う
 - `ForceBreak(Vector3 worldPoint)`: 体力に関係なく割る(FractureService の順番待ちに入る)
-- `ExecuteBreak()`: FractureService から呼ばれ、実際に割る
+- `internal BeginBreak()`: FractureService から呼ばれ、割れる処理を始める
+- `internal StepBreak()` → `StepResult`(`Waiting` / `Progressed` / `Finished`): 割れる処理を1段階進める(計算中 → 下ごしらえ → 入れ替え)。FractureService が時間の予算内で呼ぶ。サービスが無いシーンでは自分のコルーチンが毎フレーム呼ぶ
+- `internal hasSolidFrame` / `localToSolid`: 立体テクスチャの座標の基準(破片には親が設定する)
 - Health / ImpactDamage は RequireComponent で必ず付いている前提で、GetComponent で取るだけ(`AddComponent<Breakable>()` の直後でも取れる)
 
 ### FractureService  [Service]
-- 定数: `MaxBreaksPerFrame = 20`、`MaxDebris = 500`
+- 定数: `MaxBreaksPerFrame = 20`(1フレームに始める件数)、`StepBudgetMs = 2`(割れる途中の物を進める時間)、`MaxDebris = 500`
 - `Request(Breakable)`: 破壊の順番待ちに積む
+- `internal TrackInFlight(Breakable)`: 割れる途中の物として登録する(BeginBreak が呼ぶ)
+- `QueuedCount`、`InFlightCount`
 - `RegisterDebris(FragmentResources)` / `UnregisterDebris(FragmentResources)`: 破片数の上限の管理。超えたら古い順に Destroy する
 - `DebrisCount`
 
 ### FractureMaterialProfile : ScriptableObject
 メニュー Create > Chaos Hotel > Fracture Material Profile。
 - `enum BreakPattern { Voronoi, GlassPanel }`
-- [Inspector] `pattern`、`explosionForce`、`blastRadius`、`drag`、`grainStretch`、`jitter`、`density`、`fallbackColor`、`transparent`
+- [Inspector] `pattern`、`explosionForce`、`blastRadius`、`drag`、`grainStretch`、`jitter`、`density`、`fallbackColor`、`transparent`、`interiorMaterial`(切り口のマテリアル。空なら外側と同じ)
 - `static GetDefault(Breakable.FragmentMaterial)`: コード内で作る既定値(木 / 石 / ガラス)。Play の開始時に作り直す
 - `ToSettings()` → `FractureSettings`(1回の破壊で使う値のコピー)
 
 ### struct FracturePiece
-計算済みの破片1個。`mesh`(中心を原点にしたローカル座標)、`center`(ワールド)、`volume`。
+計算済みの破片1個。`mesh`(中心を原点にしたローカル座標。ボロノイはサブメッシュ0 = 表面、1 = 切り口)、`center`(ワールド)、`volume`、`cell`(ボロノイのセル番号。他は -1)、`neighbors`(切り口を共有する隣のセル。他は null)。
 
 ### VoronoiFracture(static)
 - `GenerateSeeds(Vector3 impact, Bounds, int count)`: 衝突点の周りに偏らせた種
 - `GetGrainAxis(Transform, Mesh)`: 一番長い辺の向き(木目)
-- `BuildCellPlanes(seeds, cellIndex, bounds, grainAxis, grainStretch, List<float4> planes)`: セルを作る平面(外形6面 + 垂直二等分面。木目方向に伸ばす変換込み)
+- `BuildCellPlanes(seeds, cellIndex, bounds, grainAxis, grainStretch, List<float4> planes, List<int> owners)`: セルを作る平面(外形6面 + 垂直二等分面。木目方向に伸ばす変換込み)。`owners` はその平面がどの種との二等分面か(外形は -1)
 
 ### VoronoiFractureTask : IDisposable
 ボロノイ1回分のジョブの発行と回収。
 - `Schedule(worldVertices, triangleIndices, seeds, bounds, grainAxis, grainStretch)`
 - `IsCompleted`
-- `Complete(totalVolume, minFragmentVolume)` → `List<FracturePiece>`(小さすぎる破片のメッシュはここで破棄する)
+- `Complete(totalVolume, minFragmentVolume, Matrix4x4 worldToSolid)` → `List<FracturePiece>`(小さすぎる破片のメッシュはここで破棄する。`worldToSolid` は立体テクスチャの座標の基準)
 - `Dispose()`: ネイティブメモリを解放する(途中で物体が消えた時も)
 
 ### FractureCellJob : IJob  `[BurstCompile]` / struct FractureVertex
-1セルの切り出し。入力は `triangles` / `cellPlanes` / `meshCenter` / `meshExtent`、出力は `outVertices`(3頂点で1三角形)。`FractureVertex` は position / normal / uv。
+1セルの切り出し。入力は `triangles` / `cellPlanes` / `planeOwners` / `meshCenter` / `meshExtent`、出力は `outVertices`(表面)/ `outCapVertices`(切り口)/ `outNeighbors`(隣のセル)。三角形は3頂点で1つ。`FractureVertex` は position / normal / uv / edge(縁からの近さ)。
 
 ### GlassFracture(static)
 `Build(Vector3 impact, Bounds, int siteCount)` → `List<FracturePiece>`
@@ -123,10 +127,16 @@
 `Build(Vector3 impact, Bounds, int count, float jitter)` → `List<FracturePiece>`(メッシュが無い物用)
 
 ### FractureMeshUtility(static)
-`GetWorldVertices`、`BuildTriangleArray`、`BuildMesh`、`BuildInsetColliderMesh`(当たり判定用に2mm内側へ縮める)、`GeneratePlanarUVs`、`BuildConvexHullMesh`
+- `SolidUVChannel = 3`: 立体テクスチャの座標(xyz、元の物体のローカル軸・m)と縁からの近さ(w)を入れる UV チャンネル
+- `GetWorldVertices`、`BuildTriangleArray`、`BuildMesh(surface, caps, worldToSolid, out center)`(サブメッシュ2つ)、`WriteSolidCoords(mesh, localToSolid)`(ジョブを通らないメッシュ用)、`BuildInsetColliderMesh`(当たり判定用に2mm内側へ縮める)、`GeneratePlanarUVs`、`BuildConvexHullMesh`
+
+### ColliderBaker(static)
+破片の当たり判定の cook(`Physics.BakeMesh`)をジョブで並列に済ませる。
+- `Options`: cook の設定。MeshCollider にも同じ値を設定しないと再計算になる
+- `Schedule(IReadOnlyList<Mesh>, out NativeArray<EntityId> ids)` → `JobHandle`(完了後に ids を Dispose する)
 
 ### FragmentFactory(static)
-- `struct Spawn`: settings / material(SharedMaterial)/ mesh / position / rotation / impactPoint / volume / velocity / angularVelocity
+- `struct Spawn`: settings / material(SharedMaterial)/ interiorMaterial / mesh / colliderMesh(cook 済み)/ position / rotation / impactPoint / volume / velocity / angularVelocity
 - `CreateMaterial(FractureSettings, Material base)` → `SharedMaterial`(1回の破壊で1つ)
 - `Create(Spawn)` → `GameObject`(MeshFilter / Renderer / 凸 MeshCollider / Rigidbody / Grabbable / FragmentResources)
 

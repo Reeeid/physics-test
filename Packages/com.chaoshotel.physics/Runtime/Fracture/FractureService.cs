@@ -1,35 +1,71 @@
 using System.Collections.Generic;
-using UnityEngine;
+using System.Diagnostics;
+using Object = UnityEngine.Object;
 using VContainer.Unity;
 
 namespace ChaosHotel.Physics.Fracture
 {
-    // 「割れて」という依頼を受け付けて、1フレームに処理する件数を制限するサービス
+    // 「割れて」という依頼を受け付けて、重い処理が1フレームに集中しないように少しずつ進めるサービス
     // 構造の連鎖崩壊などで同じフレームに大量に壊れても、数フレームに分散されて処理落ちしないようにする
+    //   ・始める: 順番待ちの列から、1フレームに MaxBreaksPerFrame 件まで(ジョブを投げるだけなので軽い)
+    //   ・進める: 割れる途中の物(Breakable.StepBreak)を、1フレームに StepBudgetMs ミリ秒の予算内で1段階ずつ進める
+    //            メッシュ作成と入れ替え(GameObject の生成)はメインスレッドでしかできず重いので、ここに予算をかける
+    //            (以前は「始める」側にしか上限が無く、同じフレームに終わったジョブの入れ替えが一度に走って処理落ちしていた)
     // あわせて、シーンに残っている破片の数にも上限を設け、超えたら古い破片から消す
     // MonoBehaviourではない普通のクラス。VContainerがITickableとして毎フレームTick()を呼ぶ
     public class FractureService : ITickable
     {
         public const int MaxBreaksPerFrame = 20;
+        public const float StepBudgetMs = 2f; // 割れる途中の物を進めるのに使ってよい、1フレームあたりの時間
         public const int MaxDebris = 500; // シーンに残せる破片の数。超えたら古い順に消す
 
         readonly Queue<Breakable> queue = new Queue<Breakable>();
+        readonly List<Breakable> inFlight = new List<Breakable>(); // 割れる途中の物(始めた順)
         readonly Queue<FragmentResources> debris = new Queue<FragmentResources>(); // 生まれた順
+        readonly Stopwatch stopwatch = new Stopwatch();
         int debrisCount;
 
         public int DebrisCount => debrisCount;
+        public int QueuedCount => queue.Count;
+        public int InFlightCount => inFlight.Count;
 
         public void Request(Breakable target) => queue.Enqueue(target);
 
+        // Breakable.BeginBreak が呼ぶ。以降の段階をこのサービスが進める
+        internal void TrackInFlight(Breakable target) => inFlight.Add(target);
+
         public void Tick()
         {
-            int processed = 0;
-            while (processed < MaxBreaksPerFrame && queue.Count > 0)
+            // 先に、前のフレームまでに始めた物を進める(ジョブはその間にワーカースレッドで進んでいる)
+            StepInFlight();
+
+            int started = 0;
+            while (started < MaxBreaksPerFrame && queue.Count > 0)
             {
                 var target = queue.Dequeue();
                 if (target == null) continue; // 順番待ちの間に消えた(別の破壊に巻き込まれた等)
-                target.ExecuteBreak();
-                processed++;
+                target.BeginBreak();
+                started++;
+            }
+        }
+
+        // 始めた順に1段階ずつ進める。予算を使い切ったら、残りは次のフレームに回す
+        // ただし重い処理を最低1回はする(予算より重い1段階があっても、止まらずに必ず進むように)
+        void StepInFlight()
+        {
+            stopwatch.Restart();
+            bool didWork = false;
+            for (int i = 0; i < inFlight.Count;)
+            {
+                if (didWork && stopwatch.Elapsed.TotalMilliseconds >= StepBudgetMs) break;
+
+                var target = inFlight[i];
+                if (target == null) { inFlight.RemoveAt(i); continue; } // 途中で消えた(後片付けは Breakable.OnDestroy が済ませている)
+
+                var result = target.StepBreak();
+                if (result != Breakable.StepResult.Waiting) didWork = true;
+                if (result == Breakable.StepResult.Finished) inFlight.RemoveAt(i); // 順番を保つため、詰めて消す(件数は少ない)
+                else i++;
             }
         }
 

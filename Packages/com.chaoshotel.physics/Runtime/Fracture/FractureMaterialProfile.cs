@@ -37,6 +37,9 @@ namespace ChaosHotel.Physics.Fracture
         public Color fallbackColor = new Color(0.55f, 0.4f, 0.25f);
         [Tooltip("破片を半透明にする(ガラス用)")]
         public bool transparent;
+        [Tooltip("切り口(断面)に使うマテリアル。壁紙の下のコンクリート、木の生地など。空なら外側と同じマテリアル\n" +
+                 "メッシュの UV チャンネル3 に、元の物体の座標(xyz, m)と縁からの近さ(w)が入っている(立体テクスチャ用)")]
+        public Material interiorMaterial;
 
         static FractureMaterialProfile defaultWood, defaultGlass, defaultStone;
 
@@ -115,6 +118,7 @@ namespace ChaosHotel.Physics.Fracture
                 density = density,
                 fallbackColor = fallbackColor,
                 transparent = transparent,
+                interiorMaterial = interiorMaterial,
             };
         }
     }
@@ -131,20 +135,27 @@ namespace ChaosHotel.Physics.Fracture
         public float density;
         public Color fallbackColor;
         public bool transparent;
+        public Material interiorMaterial; // null なら外側と同じ
     }
 
-    // 計算済みの破片1個分(メッシュはこの中心を原点にしたローカル座標)
+    // 計算済みの破片1個分(メッシュはこの中心を原点にしたローカル座標。軸は割れた瞬間のワールド軸)
+    // ボロノイの破片は、メッシュがサブメッシュ0 = 元の表面、サブメッシュ1 = 切り口 の2つを持つ(ガラス・予備の塊は1つ)
     public struct FracturePiece
     {
         public Mesh mesh;
         public Vector3 center;
         public float volume;
+        public int cell;          // ボロノイのセル番号(種の番号)。ボロノイ以外は -1
+        public int[] neighbors;   // 切り口を共有している(材料がつながっている)隣のセルの番号。ボロノイ以外は null
+                                  // 今は使っていない。穴が開く・欠ける壊れ方で「残る塊」をまとめるのに使う予定
 
         public FracturePiece(Mesh mesh, Vector3 center, float volume)
         {
             this.mesh = mesh;
             this.center = center;
             this.volume = volume;
+            cell = -1;
+            neighbors = null;
         }
     }
 }

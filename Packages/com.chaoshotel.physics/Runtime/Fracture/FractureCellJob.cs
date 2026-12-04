@@ -7,17 +7,23 @@ namespace ChaosHotel.Physics.Fracture
 {
     // 破片の頂点1個分のデータ。位置だけでなく法線とUVも一緒に運ぶことで、
     // 切った後も外側の表面は元の物体と同じテクスチャの貼られ方・陰影のままになる
+    //
+    // edge: 切り口の頂点が「元の表面との境目(割れた縁)」にどれだけ近いか。1 = 縁、0 = 切り口の内側
+    //   断面のシェーダーが、縁を欠けた・汚れた色に、内側を割れたばかりの色にするのに使う(→ FractureMeshUtility.SolidUVChannel)
+    //   元の表面の頂点は 1 にしておく(表面のマテリアルは使わないので値は何でもよいが、補間した時に縁の値になるように)
     public struct FractureVertex
     {
         public float3 position;
         public float3 normal;
         public float2 uv;
+        public float edge;
 
-        public FractureVertex(float3 position, float3 normal, float2 uv)
+        public FractureVertex(float3 position, float3 normal, float2 uv, float edge = 1f)
         {
             this.position = position;
             this.normal = normal;
             this.uv = uv;
+            this.edge = edge;
         }
 
         // 辺の途中で切られた点は、両端の値を同じ比率で混ぜて求める
@@ -26,7 +32,8 @@ namespace ChaosHotel.Physics.Fracture
             return new FractureVertex(
                 math.lerp(a.position, b.position, t),
                 math.normalizesafe(math.lerp(a.normal, b.normal, t)),
-                math.lerp(a.uv, b.uv, t));
+                math.lerp(a.uv, b.uv, t),
+                math.lerp(a.edge, b.edge, t));
         }
     }
 
@@ -38,16 +45,20 @@ namespace ChaosHotel.Physics.Fracture
     {
         [ReadOnly] public NativeArray<FractureVertex> triangles; // 元メッシュの全三角形(ワールド座標、3頂点で1つ)
         [ReadOnly] public NativeArray<float4> cellPlanes;        // このセルを作る平面。xyz=外向きの法線、w=距離。内側は dot(p, n) <= w
+        [ReadOnly] public NativeArray<int> planeOwners;          // cellPlanes と同じ順番で、その平面が「どの種との二等分面か」。外形の箱の面は -1
         public float3 meshCenter;
         public float meshExtent;                                 // 切断面上に置く大きな四角形の大きさ(元メッシュ全体を覆える長さ)
 
-        public NativeList<FractureVertex> outVertices;           // 結果(ワールド座標)。3頂点で1つの三角形。空ならこのセルに破片は無い
+        public NativeList<FractureVertex> outVertices;           // 結果: 元の表面の部分(ワールド座標)。3頂点で1つの三角形
+        public NativeList<FractureVertex> outCapVertices;        // 結果: 切り口の部分。表面と分けて出すのは、断面だけ別のマテリアルにするため(サブメッシュ1)
+        public NativeList<int> outNeighbors;                     // 結果: 切り口を共有している(=材料がつながっている)隣のセルの種の番号
 
         const float PointEpsilonSq = 0.001f * 0.001f;
 
         public void Execute()
         {
             var planes = new NativeList<float4>(cellPlanes.Length, Allocator.Temp);
+            var keptOwners = new NativeList<int>(cellPlanes.Length, Allocator.Temp); // planes と同じ順番で、その平面の持ち主の種
             var polyVerts = new NativeList<float3>(Allocator.Temp);
             var polyRanges = new NativeList<int2>(Allocator.Temp); // planesと同じ順番で、各面の多角形がpolyVertsのどこにあるか
             var bufA = new NativeList<float3>(16, Allocator.Temp);
@@ -60,6 +71,7 @@ namespace ChaosHotel.Physics.Fracture
                 BuildFacePolygon(cellPlanes, f, meshCenter, meshExtent, ref bufA, ref bufB);
                 if (bufA.Length < 3) continue;
                 planes.Add(cellPlanes[f]);
+                keptOwners.Add(planeOwners[f]);
                 polyRanges.Add(new int2(polyVerts.Length, bufA.Length));
                 polyVerts.AddRange(bufA.AsArray());
             }
@@ -105,9 +117,11 @@ namespace ChaosHotel.Physics.Fracture
             //    - 元の表面がこの面と交わる線(他の全平面で絞り込んだもの)の端点
             //    - この面の多角形の角のうち、物体の内部にあるもの(これが無いと、表面にかからない内側の切り口に蓋ができない)
             //    蓋は半空間の交差=必ず凸多角形なので、点を重心周りの角度で並べるだけで正しい順番になる
+            //    前者は元の表面との境目なので edge=1、後者は物体の内部なので edge=0(縁から内側へのグラデーションになる)
             var edges = new NativeList<float3>(Allocator.Temp);
             var edgesTmp = new NativeList<float3>(Allocator.Temp);
             var points = new NativeList<float3>(Allocator.Temp);
+            var pointEdge = new NativeList<float>(Allocator.Temp); // points と同じ順番で、各点の edge
             var angles = new NativeList<float>(Allocator.Temp);
 
             for (int f = 0; f < planes.Length; f++)
@@ -126,20 +140,25 @@ namespace ChaosHotel.Physics.Fracture
                 }
 
                 points.Clear();
+                pointEdge.Clear();
                 for (int i = 0; i < edges.Length; i++)
-                    AddUniquePoint(ref points, edges[i]);
+                    AddUniquePoint(ref points, ref pointEdge, edges[i], 1f);
 
                 int2 range = polyRanges[f];
                 for (int i = 0; i < range.y; i++)
                 {
                     float3 corner = polyVerts[range.x + i];
                     if (IsInsideMesh(corner, triangles))
-                        AddUniquePoint(ref points, corner);
+                        AddUniquePoint(ref points, ref pointEdge, corner, 0f);
                 }
 
                 if (points.Length < 3) continue;
-                SortAroundCentroid(ref points, ref angles, face.xyz);
-                EmitCap(points, face.xyz, ref outVertices);
+                SortAroundCentroid(ref points, ref pointEdge, ref angles, face.xyz);
+                EmitCap(points, pointEdge, face.xyz, ref outCapVertices);
+
+                // 切り口がある面 = 隣のセルと材料を挟んで接している面。その面の持ち主の種が隣のセル
+                // (外形の箱の面(-1)や、物体の外の空間でしか接していない二等分面は数えない)
+                if (keptOwners[f] >= 0) outNeighbors.Add(keptOwners[f]);
             }
         }
 
@@ -267,11 +286,17 @@ namespace ChaosHotel.Physics.Fracture
             }
         }
 
-        static void AddUniquePoint(ref NativeList<float3> points, float3 p)
+        // 近すぎる点は1つにまとめる。同じ点が縁と内部の両方から来たら、縁(大きい方)を残す
+        static void AddUniquePoint(ref NativeList<float3> points, ref NativeList<float> pointEdge, float3 p, float edge)
         {
             for (int i = 0; i < points.Length; i++)
-                if (math.distancesq(points[i], p) < PointEpsilonSq) return;
+            {
+                if (math.distancesq(points[i], p) >= PointEpsilonSq) continue;
+                pointEdge[i] = math.max(pointEdge[i], edge);
+                return;
+            }
             points.Add(p);
+            pointEdge.Add(edge);
         }
 
         // 点が閉じたメッシュの内部にあるか。レイを1本飛ばして表面と交わる回数が奇数なら内部
@@ -304,8 +329,8 @@ namespace ChaosHotel.Physics.Fracture
             return math.dot(e2, q) * invDet > 1e-6f;
         }
 
-        // 点群を重心から見た角度の順に並べる(点は数個〜十数個なので挿入ソートで十分)
-        static void SortAroundCentroid(ref NativeList<float3> points, ref NativeList<float> angles, float3 normal)
+        // 点群を重心から見た角度の順に並べる(点は数個〜十数個なので挿入ソートで十分)。pointEdge も同じ順に並べ替える
+        static void SortAroundCentroid(ref NativeList<float3> points, ref NativeList<float> pointEdge, ref NativeList<float> angles, float3 normal)
         {
             float3 centroid = float3.zero;
             for (int i = 0; i < points.Length; i++) centroid += points[i];
@@ -323,22 +348,26 @@ namespace ChaosHotel.Physics.Fracture
             for (int i = 1; i < points.Length; i++)
             {
                 float3 p = points[i];
+                float e = pointEdge[i];
                 float a = angles[i];
                 int j = i - 1;
                 while (j >= 0 && angles[j] > a)
                 {
                     points[j + 1] = points[j];
+                    pointEdge[j + 1] = pointEdge[j];
                     angles[j + 1] = angles[j];
                     j--;
                 }
                 points[j + 1] = p;
+                pointEdge[j + 1] = e;
                 angles[j + 1] = a;
             }
         }
 
         // 並べた点を重心から扇状に三角分割して蓋にする。三角形の向きはNewellの方法で全頂点から求めて、面の外向きに揃える
         // 切り口は元メッシュに無かった面なので、法線は面の外向き、UVは面に沿った平面投影(1m=UV1)にする
-        static void EmitCap(NativeList<float3> loop, float3 faceNormal, ref NativeList<FractureVertex> output)
+        // 重心は切り口の内側なので edge=0。縁の点(edge=1)との間が補間されて、縁から内側へのグラデーションになる
+        static void EmitCap(NativeList<float3> loop, NativeList<float> loopEdge, float3 faceNormal, ref NativeList<FractureVertex> output)
         {
             int n = loop.Length;
             float3 centroid = float3.zero;
@@ -356,15 +385,16 @@ namespace ChaosHotel.Physics.Fracture
             bool flip = math.dot(newell, faceNormal) < 0f;
 
             PlaneBasis(faceNormal, out float3 u, out float3 v);
-            FractureVertex CapVertex(float3 p) => new FractureVertex(p, faceNormal, new float2(math.dot(p, u), math.dot(p, v)));
+            FractureVertex CapVertex(float3 p, float e) => new FractureVertex(p, faceNormal, new float2(math.dot(p, u), math.dot(p, v)), e);
 
             for (int i = 0; i < n; i++)
             {
-                float3 b = loop[i];
-                float3 c = loop[(i + 1) % n];
-                output.Add(CapVertex(centroid));
-                if (flip) { output.Add(CapVertex(c)); output.Add(CapVertex(b)); }
-                else { output.Add(CapVertex(b)); output.Add(CapVertex(c)); }
+                int next = (i + 1) % n;
+                var b = CapVertex(loop[i], loopEdge[i]);
+                var c = CapVertex(loop[next], loopEdge[next]);
+                output.Add(CapVertex(centroid, 0f));
+                if (flip) { output.Add(c); output.Add(b); }
+                else { output.Add(b); output.Add(c); }
             }
         }
     }

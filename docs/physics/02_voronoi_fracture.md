@@ -48,7 +48,9 @@ P = I + (k - 1) g gᵀ        g: 木目方向(物体の一番長い辺), k = 1 /
    - 線分の端点に加えて、**面の多角形の角のうちメッシュの内側にある点**を足す(`IsInsideMesh`: レイを1本飛ばして交差回数の偶奇で判定、Möller–Trumbore)
    - 重複を除き(1mm)、重心の周りに角度で並べて(`SortAroundCentroid`)扇状に三角形化する(`EmitCap`)
    - 法線は平面の法線、UVは平面に投影した座標
-5. 結果を `outVertices` に書き出す。メインスレッドがMeshにする。
+   - 各点に「縁からの近さ」(`edge`)を付ける。交線の端点は元の表面との境目なので 1、内部の角と重心は 0
+   - キャップができた平面が他の種との二等分面なら、その種を `outNeighbors` に足す(材料を挟んで接している隣のセル)
+5. 結果を書き出す。表面は `outVertices`、切り口は `outCapVertices`(断面用のサブメッシュにするため分ける)。メインスレッドがMeshにする。
 
 ### 過去にハマった点(切り口が透明になる)
 
@@ -60,6 +62,6 @@ P = I + (k - 1) g gᵀ        g: 木目方向(物体の一番長い辺), k = 1 /
 ## 4. 回収と後片付け(VoronoiFractureTask)
 
 - `Schedule()`: ネイティブ配列(Persistent)を確保してジョブを発行、`JobHandle.CombineDependencies` で1つにまとめる。
-- Breakable のコルーチンが `IsCompleted` になるまで毎フレーム待つ。**この間も元の物体は普通に動き続ける**(空中で止まらない)。
-- `Complete()`: Meshを作り、小さすぎる破片(元の体積の0.05%未満、または `minFragmentVolume` 未満)を捨てる。
+- FractureService が毎フレーム `IsCompleted` を確かめ、終わっていたら次の段階に進める(→ [03](03_fragments.md))。**この間も元の物体は普通に動き続ける**(空中で止まらない)。
+- `Complete()`: Meshを作り(サブメッシュ0 = 表面、1 = 切り口、UV チャンネル3 = 立体テクスチャの座標と縁からの近さ)、小さすぎる破片(元の体積の0.05%未満、または `minFragmentVolume` 未満)を捨てる。
 - `Dispose()`: 途中で物体が消えた場合も含めて、ジョブの完了を待ってからネイティブメモリを解放する(`Breakable.OnDestroy`)。

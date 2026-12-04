@@ -16,14 +16,14 @@
 ```
                          ┌───────────────────────────── VContainer ─────────────────────────────┐
                          │ GameLifetimeScope → builder.RegisterChaosPhysics()                   │
-                         │   ├─ FractureService  (ITickable) 1フレーム20件までの破壊キュー        │
+                         │   ├─ FractureService  (ITickable) 破壊の順番待ちと、時間の予算内の段階処理 │
                          │   ├─ StructureService (ITickable) 支えのグラフ                       │
                          │   └─ HealthService    (ITickable) 体力の自然回復                     │
                          └──────────┬──────────────────────────────┬───────────────────────────┘
                                     │ Inject                       │ Inject
   ┌──────────────┐  衝撃>耐久値  ┌──▼────────┐  Request      ┌──────▼──────────┐
   │ 衝突 / 弾    ├─────────────►│ Breakable ├──────────────►│ FractureService │
-  └──────────────┘              └──▲──┬─────┘◄──ExecuteBreak─┴─────────────────┘
+  └──────────────┘              └──▲──┬─────┘◄─BeginBreak/Step─┴────────────────┘
                                    │  │
             Health.Died(体力0)│  │ 割れ方の計算
   ┌──────────────────┐             │  ├─ VoronoiFracture + FractureCellJob (Burst, 木・石)
@@ -49,7 +49,8 @@ Packages/com.chaoshotel.physics/
     ChaosPhysicsServices.cs      サービスの static な参照(注入が届かない、実行中に生まれた物が拾う)
     Fracture/                    名前空間 ChaosHotel.Physics.Fracture
       Breakable.cs               いつ割れるか、元の物体と破片の入れ替え(MonoBehaviourは薄く保つ)
-      FractureService.cs         破壊の順番待ちキュー(1フレーム最大20件)
+      FractureService.cs         破壊の順番待ち(1フレーム20件まで始める)と、割れる途中の物を時間の予算内で進める
+      ColliderBaker.cs           破片の当たり判定の cook をジョブで並列に済ませる(Physics.BakeMesh)
       FractureMaterialProfile.cs 素材ごとの設定(ScriptableObject)+ FractureSettings / FracturePiece
       VoronoiFracture.cs         種と切断平面の生成、ジョブの発行と回収(VoronoiFractureTask)
       FractureCellJob.cs         1セル分の切り出し(Burst)
@@ -82,8 +83,8 @@ Assets/script/                   asmdef ChaosHotel.Game(ゲーム側)
 
 ## 設計の方針
 
-- **MonoBehaviourは「Unityとの接点」だけ**。衝突の受け取り、Inspectorの値、コルーチンでの待機、Destroy。計算は static クラスや純粋な C# クラスに分け、単体で読める・差し替えられるようにする。
-- **重い計算はワーカースレッドへ**。ボロノイの切り出しはセルごとに独立しているので、Burstジョブで並列化する。メインスレッドはMeshの作成と入れ替えだけ。
-- **フレームごとの予算**。破壊は FractureService のキューに積み、1フレーム20件まで。構造の再計算はグラフが変わったフレームだけ1回。連鎖崩壊でも固まらない。
+- **MonoBehaviourは「Unityとの接点」だけ**。衝突の受け取り、Inspectorの値、Destroy。計算は static クラスや純粋な C# クラスに分け、単体で読める・差し替えられるようにする。
+- **重い計算はワーカースレッドへ**。ボロノイの切り出しはセルごとに独立しているので、Burstジョブで並列化する。当たり判定の cook もジョブで済ませる。メインスレッドはMeshの作成と入れ替えだけ。
+- **フレームごとの予算**。破壊は FractureService のキューに積み、始めるのは1フレーム20件まで、メッシュ作成と入れ替えは1フレーム2msまで。構造の再計算はグラフが変わったフレームだけ1回。連鎖崩壊でも固まらない。
 - **見た目の一貫性を優先**。破片は元メッシュをそのまま切った形で、組み合わせると元に戻る。元のUV・法線を引き継ぎ、切り口だけ新しく作る。
 - **「違和感のない」崩れ方**。衝突点の近くだけ弾け、離れた塊はほぼ力を受けずに重力で崩れる。破片の当たり判定は2mm内側に縮めて、生成した瞬間の押し合い(爆発)を防ぐ。

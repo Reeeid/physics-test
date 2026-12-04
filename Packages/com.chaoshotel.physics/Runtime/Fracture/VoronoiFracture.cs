@@ -37,14 +37,18 @@ namespace ChaosHotel.Physics.Fracture
 
         // seeds[cellIndex]のセルを作る平面を planes に入れる: 外形のバウンディングボックス6面 + 他の全ての種との垂直二等分面
         // 平面は xyz=外向きの法線、w=距離。内側は dot(p, n) <= w
+        // owners には planes と同じ順番で「その平面がどの種との二等分面か」を入れる(箱の面は -1)。隣のセルを知るのに使う
         //
         // 木目に沿って細長く割る仕組み: 木目の方向だけ縮めた空間で二等分面を求めて、元の空間に戻す。
         // 縮めた空間で普通の形のセルは、元に戻すと木目方向に引き伸ばされて細長くなる。
         // 縮める変換Pは線形なので、境界面は平面のまま(ジョブ側は普通の平面として扱えばよい)
-        public static void BuildCellPlanes(List<Vector3> seeds, int cellIndex, Bounds bounds, Vector3 grainAxis, float grainStretch, List<float4> planes)
+        public static void BuildCellPlanes(List<Vector3> seeds, int cellIndex, Bounds bounds, Vector3 grainAxis, float grainStretch,
+            List<float4> planes, List<int> owners)
         {
             planes.Clear();
+            owners.Clear();
             AddBoundsPlanes(planes, bounds);
+            for (int i = 0; i < planes.Count; i++) owners.Add(-1);
 
             float squash = 1f / Mathf.Max(1f, grainStretch); // 木目方向の縮め具合(1なら変形なし=普通のボロノイ)
             Vector3 g = grainAxis.normalized;
@@ -66,6 +70,7 @@ namespace ChaosHotel.Physics.Fracture
                 Vector3 nw = Squash(ns);
                 float len = nw.magnitude;
                 planes.Add(new float4(nw.x / len, nw.y / len, nw.z / len, ds / len));
+                owners.Add(o);
             }
         }
 
@@ -92,9 +97,18 @@ namespace ChaosHotel.Physics.Fracture
     // ネイティブメモリを抱えているので、終わったら(または途中で物体が消えたら)必ずDisposeする
     public sealed class VoronoiFractureTask : System.IDisposable
     {
+        // セル1個分のジョブの入出力
+        struct Cell
+        {
+            public NativeArray<float4> planes;
+            public NativeArray<int> planeOwners;
+            public NativeList<FractureVertex> surface;   // 元の表面の部分
+            public NativeList<FractureVertex> caps;      // 切り口の部分
+            public NativeList<int> neighbors;            // 切り口を共有している隣のセル
+        }
+
         NativeArray<FractureVertex> triangles;
-        readonly List<NativeArray<float4>> planeArrays = new List<NativeArray<float4>>();
-        readonly List<NativeList<FractureVertex>> outputs = new List<NativeList<FractureVertex>>();
+        readonly List<Cell> cells = new List<Cell>();
         JobHandle handle;
         bool disposed;
 
@@ -108,23 +122,32 @@ namespace ChaosHotel.Physics.Fracture
 
             var handles = new NativeArray<JobHandle>(seeds.Count, Allocator.Temp);
             var planeList = new List<float4>();
+            var ownerList = new List<int>();
 
             for (int s = 0; s < seeds.Count; s++)
             {
-                VoronoiFracture.BuildCellPlanes(seeds, s, bounds, grainAxis, grainStretch, planeList);
+                VoronoiFracture.BuildCellPlanes(seeds, s, bounds, grainAxis, grainStretch, planeList, ownerList);
 
-                var cellPlanes = new NativeArray<float4>(planeList.ToArray(), Allocator.Persistent);
-                var output = new NativeList<FractureVertex>(256, Allocator.Persistent);
-                planeArrays.Add(cellPlanes);
-                outputs.Add(output);
+                var cell = new Cell
+                {
+                    planes = new NativeArray<float4>(planeList.ToArray(), Allocator.Persistent),
+                    planeOwners = new NativeArray<int>(ownerList.ToArray(), Allocator.Persistent),
+                    surface = new NativeList<FractureVertex>(256, Allocator.Persistent),
+                    caps = new NativeList<FractureVertex>(128, Allocator.Persistent),
+                    neighbors = new NativeList<int>(8, Allocator.Persistent),
+                };
+                cells.Add(cell);
 
                 handles[s] = new FractureCellJob
                 {
                     triangles = triangles,
-                    cellPlanes = cellPlanes,
+                    cellPlanes = cell.planes,
+                    planeOwners = cell.planeOwners,
                     meshCenter = bounds.center,
                     meshExtent = bounds.size.magnitude + 1f,
-                    outVertices = output,
+                    outVertices = cell.surface,
+                    outCapVertices = cell.caps,
+                    outNeighbors = cell.neighbors,
                 }.Schedule();
             }
 
@@ -135,16 +158,18 @@ namespace ChaosHotel.Physics.Fracture
 
         // 計算の完了を待ってMeshを作る(Meshの作成はメインスレッドでしかできない)。小さすぎる破片は捨てる
         // 割合だけで判定すると、ホテルの壁のような大きい物の「小さい破片」が人より大きくなるので、絶対的な体積でも判定する
-        public List<FracturePiece> Complete(float totalVolume, float minFragmentVolume)
+        // worldToSolid: 割れた瞬間のワールド座標 → 元の物体の座標(立体テクスチャ用。→ FractureMeshUtility.SolidUVChannel)
+        public List<FracturePiece> Complete(float totalVolume, float minFragmentVolume, Matrix4x4 worldToSolid)
         {
             handle.Complete();
 
             var pieces = new List<FracturePiece>();
-            foreach (var output in outputs)
+            for (int i = 0; i < cells.Count; i++)
             {
-                if (output.Length < 3) continue; // このセルに元メッシュが無かった(空洞部分など)
+                var cell = cells[i];
+                if (cell.surface.Length + cell.caps.Length < 3) continue; // このセルに元メッシュが無かった(空洞部分など)
 
-                Mesh mesh = FractureMeshUtility.BuildMesh(output, out Vector3 center);
+                Mesh mesh = FractureMeshUtility.BuildMesh(cell.surface, cell.caps, worldToSolid, out Vector3 center);
                 Vector3 b = mesh.bounds.size;
                 float cellVolume = b.x * b.y * b.z;
                 if (cellVolume < totalVolume * 0.0005f || cellVolume < minFragmentVolume)
@@ -153,7 +178,11 @@ namespace ChaosHotel.Physics.Fracture
                     continue;
                 }
 
-                pieces.Add(new FracturePiece(mesh, center, cellVolume * 0.5f));
+                pieces.Add(new FracturePiece(mesh, center, cellVolume * 0.5f)
+                {
+                    cell = i,
+                    neighbors = cell.neighbors.AsArray().ToArray(),
+                });
             }
 
             Dispose();
@@ -167,10 +196,15 @@ namespace ChaosHotel.Physics.Fracture
 
             handle.Complete(); // ジョブが使っている最中のメモリは解放できないので、先に完了を待つ
             if (triangles.IsCreated) triangles.Dispose();
-            foreach (var planes in planeArrays) planes.Dispose();
-            foreach (var output in outputs) output.Dispose();
-            planeArrays.Clear();
-            outputs.Clear();
+            foreach (var cell in cells)
+            {
+                cell.planes.Dispose();
+                cell.planeOwners.Dispose();
+                cell.surface.Dispose();
+                cell.caps.Dispose();
+                cell.neighbors.Dispose();
+            }
+            cells.Clear();
         }
     }
 }

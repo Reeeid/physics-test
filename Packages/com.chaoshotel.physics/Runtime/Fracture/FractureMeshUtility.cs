@@ -8,6 +8,14 @@ namespace ChaosHotel.Physics.Fracture
     // 破片のメッシュ作りで共通して使う道具
     public static class FractureMeshUtility
     {
+        // 破片のメッシュの UV チャンネル3(TEXCOORD3)に入れる値: xyz = 元の物体の座標(m)、w = 縁からの近さ(1=縁、0=切り口の内側)
+        //
+        // 断面のシェーダーが「立体テクスチャ」(木の年輪、石の骨材など、3D座標から模様を作るもの)を描くための座標。
+        // 元の物体のローカル軸・メートル単位で、破片が動いても、さらに割れても値は変わらないので、
+        // どこで何回割っても切り口の模様が物体の中でつながる(破片を組み合わせると元の模様に戻る)。
+        // チャンネル1(ライトマップ)と2を避けて3を使う
+        public const int SolidUVChannel = 3;
+
         // 元メッシュの頂点を、位置・法線・UVのセットとしてワールド座標に変換する
         // 法線やUVを持たないメッシュの場合は、法線は空のまま(三角形を作る時に面の向きで補う)、UVは0にする
         public static FractureVertex[] GetWorldVertices(Transform transform, Mesh mesh)
@@ -54,38 +62,70 @@ namespace ChaosHotel.Physics.Fracture
 
         // ジョブの結果(3頂点で1三角形のワールド座標)から、破片の中心を原点にしたMeshを作る
         // 法線とUVはジョブが元メッシュから引き継いだものをそのまま使う(外側は元の見た目、切り口は平面投影)
-        public static Mesh BuildMesh(NativeList<FractureVertex> output, out Vector3 center)
+        // サブメッシュ0 = 元の表面(surface)、サブメッシュ1 = 切り口(caps)。切り口だけ別のマテリアル(断面用)を割り当てられる
+        // worldToSolid: 割れた瞬間のワールド座標 → 元の物体の座標。UV チャンネル3 に書く(→ SolidUVChannel)
+        public static Mesh BuildMesh(NativeList<FractureVertex> surface, NativeList<FractureVertex> caps, Matrix4x4 worldToSolid, out Vector3 center)
         {
-            int count = output.Length - output.Length % 3;
+            int surfaceCount = surface.Length - surface.Length % 3;
+            int capCount = caps.Length - caps.Length % 3;
+            int count = surfaceCount + capCount;
+
             float3 sum = float3.zero;
-            for (int i = 0; i < count; i++) sum += output[i].position;
-            center = sum / count;
+            for (int i = 0; i < surfaceCount; i++) sum += surface[i].position;
+            for (int i = 0; i < capCount; i++) sum += caps[i].position;
+            Vector3 c = count > 0 ? (Vector3)(sum / count) : Vector3.zero;
+            center = c; // out 引数はローカル関数の中から使えないので、コピーを使う
 
             var vertices = new Vector3[count];
             var normals = new Vector3[count];
             var uvs = new Vector2[count];
-            var indices = new int[count];
-            for (int i = 0; i < count; i++)
+            var solid = new Vector4[count];
+            var surfaceIndices = new int[surfaceCount];
+            var capIndices = new int[capCount];
+
+            void Write(int i, FractureVertex v)
             {
-                vertices[i] = (Vector3)output[i].position - center;
-                normals[i] = output[i].normal;
-                uvs[i] = output[i].uv;
-                indices[i] = i;
+                Vector3 world = v.position;
+                vertices[i] = world - c;
+                normals[i] = v.normal;
+                uvs[i] = v.uv;
+                Vector3 s = worldToSolid.MultiplyPoint3x4(world);
+                solid[i] = new Vector4(s.x, s.y, s.z, v.edge);
             }
+            for (int i = 0; i < surfaceCount; i++) { Write(i, surface[i]); surfaceIndices[i] = i; }
+            for (int i = 0; i < capCount; i++) { Write(surfaceCount + i, caps[i]); capIndices[i] = surfaceCount + i; }
 
             var mesh = new Mesh();
             if (count > 65535) mesh.indexFormat = UnityEngine.Rendering.IndexFormat.UInt32; // 頂点が多い時は32bitインデックスにする
             mesh.vertices = vertices;
             mesh.normals = normals;
             mesh.uv = uvs;
-            mesh.triangles = indices;
+            mesh.SetUVs(SolidUVChannel, solid);
+            mesh.subMeshCount = 2;
+            mesh.SetTriangles(surfaceIndices, 0, false);
+            mesh.SetTriangles(capIndices, 1, false);
             mesh.RecalculateBounds();
             return mesh;
+        }
+
+        // ガラス・予備の塊のように、ジョブを通らずに作ったメッシュにも立体テクスチャ用の座標を書く(縁からの近さは 1 = 全部縁)
+        // localToSolid: そのメッシュのローカル座標 → 元の物体の座標
+        public static void WriteSolidCoords(Mesh mesh, Matrix4x4 localToSolid)
+        {
+            var vertices = mesh.vertices;
+            var solid = new Vector4[vertices.Length];
+            for (int i = 0; i < vertices.Length; i++)
+            {
+                Vector3 s = localToSolid.MultiplyPoint3x4(vertices[i]);
+                solid[i] = new Vector4(s.x, s.y, s.z, 1f);
+            }
+            mesh.SetUVs(SolidUVChannel, solid);
         }
 
         // 当たり判定用に、見た目のメッシュを少しだけ内側に縮めたメッシュを作る
         // ぴったり噛み合った破片同士が、接触判定の余白の分だけ生成時に押し合って震えないようにするため
         // 各頂点を法線の逆向きに動かすだけで、凸包にした時に全体がほぼ均等に内側へ縮む
+        // (visualMesh.triangles は全サブメッシュの三角形をまとめて返すので、表面と切り口の両方が入る)
         public static Mesh BuildInsetColliderMesh(Mesh visualMesh)
         {
             const float maxInset = 0.002f; // 2mm

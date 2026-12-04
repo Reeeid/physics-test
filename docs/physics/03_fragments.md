@@ -3,22 +3,36 @@
 ## 破壊の予算(FractureService)
 
 ```csharp
-public const int MaxBreaksPerFrame = 20;
+public const int MaxBreaksPerFrame = 20;   // 1フレームに「始める」件数
+public const float StepBudgetMs = 2f;      // 1フレームに「進める」のに使ってよい時間
 ```
 
-`Breakable.RequestBreak` はキューに積むだけ。`Tick()` が1フレーム最大20件 `ExecuteBreak()` を呼ぶ。
-建物が連鎖的に崩れて100個の部材が同時に割れても、5フレームに分散される。VContainer の `ITickable` なので MonoBehaviour の Update を使わない。
+割れる処理は3段階に分かれていて、FractureService が少しずつ進める。
 
-LifetimeScope(`builder.RegisterChaosPhysics()`)がシーンに無い場合は、従来どおりその場で割れる(単体テスト用のシーンでも動く)。
+| 段階 | 何をするか | どこで |
+|---|---|---|
+| 0. 順番待ち | `Breakable.RequestBreak` がキューに積むだけ | — |
+| 1. 計算中 | `BeginBreak()` がボロノイのジョブを投げる(1フレーム20件まで) | ワーカースレッド(Burst) |
+| 2. 下ごしらえ | ジョブが終わったら Mesh を作り、当たり判定の cook をジョブで始める(`ColliderBaker`) | メイン(Mesh作成)+ ワーカー(cook) |
+| 3. 入れ替え | cook が終わったら全破片を同じフレームで生成し、元の物体を消す | メイン |
+
+- `Tick()` は先に「割れる途中の物」(`Breakable.StepBreak`)を始めた順に1段階ずつ進め、合計 `StepBudgetMs` を超えたら残りを次のフレームに回す。ジョブ待ちの物は何もしないので予算を使わない。重い1段階が予算より長くても、最低1回は必ず進める。
+- 以前は「始める」側(20件)にしか上限が無く、同じフレームに終わったジョブの入れ替え(Mesh 作成・コライダー生成・AddComponent)が一度に走って処理落ちしていた。
+- 1回の破壊の破片は必ず同じフレームで入れ替える(破片がバラバラに遅れて出てこない)。予算で分けるのは「破壊と破壊の間」だけ。
+- ガラスと予備の塊は計算が軽いので、その場で計算して 2. から始める。そのため割れるのは早くても次のフレームになる。
+
+建物が連鎖的に崩れて100個の部材が同時に割れても、数フレームに分散される。VContainer の `ITickable` なので MonoBehaviour の Update を使わない。
+
+LifetimeScope(`builder.RegisterChaosPhysics()`)がシーンに無い場合は、順番待ちをせずにすぐ始め、各 Breakable が自分のコルーチンで毎フレーム1段階ずつ進める(単体テスト用のシーンでも動く)。
 起動時の注入が届かなかった Breakable(実行中に Instantiate した物など)は、Start と割れる時に `ChaosPhysicsServices.Fracture` から FractureService を拾うので、スコープがあれば同じ順番待ちに入る。
 
-## 割れ方の選択(Breakable.ExecuteBreak)
+## 割れ方の選択(Breakable.BeginBreak)
 
 | 条件 | 割れ方 | 計算 |
 |---|---|---|
 | `isFragment`(ガラスの破片) | 新しい破片を作らず消える | — |
-| プロファイルが `GlassPanel` | 2Dボロノイ+押し出し(`GlassFracture`) | 同じフレームで即座に |
-| MeshFilterが無い | 箱分割+ゴツゴツした凸包(`ChunkFracture`) | 同じフレームで即座に |
+| プロファイルが `GlassPanel` | 2Dボロノイ+押し出し(`GlassFracture`) | その場で(下ごしらえから始める) |
+| MeshFilterが無い | 箱分割+ゴツゴツした凸包(`ChunkFracture`) | その場で(下ごしらえから始める) |
 | それ以外 | 3Dボロノイ(`VoronoiFracture` + Burst) | 数フレームかけて裏で |
 
 素材ごとの数値は `FractureMaterialProfile`(ScriptableObject)。Breakable に設定しなければ Wood / Glass / Stone の既定値を使う。
@@ -33,6 +47,27 @@ LifetimeScope(`builder.RegisterChaosPhysics()`)がシーンに無い場合は、
 破片の回転 = Δ回転            ← 頂点はワールド軸で作ってあるので、元の回転は掛けない(二重回転のバグ)
 破片の速度 = rb.GetPointVelocity(破片の位置)   ← 回転しながら飛んでいる物も自然に分かれる
 ```
+
+## 破片のメッシュ: 表面と切り口、立体テクスチャの座標
+
+ボロノイの破片のメッシュはサブメッシュを2つ持つ。
+
+| サブメッシュ | 中身 | マテリアル |
+|---|---|---|
+| 0 | 元の表面(元の UV・法線のまま) | 元の物体のマテリアルの複製(1回の破壊で1つを共有) |
+| 1 | 切り口 | `FractureMaterialProfile.interiorMaterial`(空なら 0 と同じ) |
+
+ガラスと予備の塊はサブメッシュ1つ(マテリアルもサブメッシュの数だけ割り当てる。多く渡すと最後のサブメッシュがもう一度描かれる)。
+
+**UV チャンネル3(`FractureMeshUtility.SolidUVChannel`)** には全頂点に次の値が入っている。断面のシェーダーが使う。
+
+- `xyz` = **元の物体の座標**(元の物体のローカル軸・メートル単位)。木の年輪や石の骨材のように、3D座標から模様を作る「立体テクスチャ」用。
+  - 割れる時に `worldToSolid`(割れた瞬間のワールド → 元の物体の座標)を求め、ジョブの結果の各頂点をそれで変換する。
+  - 破片の Breakable には `localToSolid = worldToSolid × 平行移動(破片の中心)` を渡すので、**破片がさらに割れても同じ座標系が続く**。どこで何回割っても模様が物体の中でつながり、破片を組み合わせると元の模様に戻る。
+  - 元の物体は `ローカル座標 × 拡大率` を基準にする(引き伸ばした箱でも模様の大きさが揃う)。
+- `w` = **縁からの近さ**(1 = 元の表面との境目、0 = 切り口の内側)。切り口の頂点のうち、元の表面と平面の交線から来た点を 1、内部の角と重心を 0 にして、間は補間される。縁を欠けた・汚れた色にするのに使う。表面とガラス・予備の塊は全部 1。
+
+あわせてジョブは、**切り口を共有している隣のセル**(`FracturePiece.neighbors`)も出力する。材料がつながっているセル同士で、穴が開く・欠ける壊れ方で「残る塊」をまとめるのに使う予定(今は使っていない)。
 
 ## 破片の組み立て(FragmentFactory)
 

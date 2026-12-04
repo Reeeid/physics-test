@@ -1,5 +1,7 @@
 using System.Collections;
 using System.Collections.Generic;
+using Unity.Collections;
+using Unity.Jobs;
 using UnityEngine;
 using VContainer;
 using ChaosHotel.Physics.Damage;
@@ -15,6 +17,12 @@ namespace ChaosHotel.Physics.Fracture
     //   ChunkFracture                    … 元メッシュが無い物体用の予備
     //   FragmentFactory                  … 破片のGameObject(見た目・当たり判定・物理)を組み立てる
     //   FractureMaterialProfile          … 素材ごとの設定値
+    //
+    // 割れる処理は3段階で、FractureService が1フレームの時間の予算内で少しずつ進める(StepBreak)。
+    // 連鎖崩壊で何十個も同時に割れても、重い処理が同じフレームに集中しないようにするため:
+    //   1. 計算中   … ボロノイの切り出しをBurstジョブで計算(ワーカースレッド)。元の物体は普通に動き続ける
+    //   2. 下ごしらえ … メッシュを作り(メインスレッド)、当たり判定の cook をジョブで並列に済ませる(ColliderBaker)
+    //   3. 入れ替え  … 全破片を同じフレームで一斉に生成し、元の物体を消す(破片がバラバラに遅れて出てこないように)
     // 仕組みの詳細は docs/physics/ を参照
     [RequireComponent(typeof(Health), typeof(ImpactDamage))]
     public class Breakable : MonoBehaviour
@@ -38,12 +46,35 @@ namespace ChaosHotel.Physics.Fracture
 
         public Health Health { get { EnsureHealth(); return health; } }
 
+        // StepBreak の結果
+        internal enum StepResult
+        {
+            Waiting,    // ジョブの完了待ち。何もしていない(時間の予算を使っていない)
+            Progressed, // 次の段階に進んだ(メインスレッドで重い処理をした)
+            Finished,   // 入れ替えが終わった(元の物体は消える)
+        }
+
+        enum Stage { None, Computing, Baking }
+
+        // 立体テクスチャの座標の基準(このメッシュのローカル座標 → 元の物体の座標)。破片は親が設定する
+        // 元の物体は未設定で、割れる時に「ローカル軸・メートル単位」(ローカル座標 × 拡大率)を基準にする
+        internal bool hasSolidFrame;
+        internal Matrix4x4 localToSolid = Matrix4x4.identity;
+
         bool broken;
         Vector3 pendingLocalImpact;  // 破壊の順番待ちの間に物体が動いても衝突点がずれないよう、ローカル座標で覚えておく
         FractureService fractureService; // 破壊の依頼先。シーンにLifetimeScope(RegisterChaosPhysics)が無い時はnull(その場で割れる)
-        VoronoiFractureTask pendingTask; // 計算中のジョブ。途中で物体が消された時に後片付けするため保持しておく
         Health health;
         ImpactDamage impact;
+
+        // 割れる途中の状態。途中で物体が消された時に後片付けするため保持しておく
+        Stage stage;
+        BreakContext context;
+        VoronoiFractureTask pendingTask;   // 1. 計算中のジョブ
+        List<FracturePiece> pendingPieces; // 2. 作り終えた破片のメッシュ(入れ替えまで誰も持っていない)
+        Mesh[] pendingColliders;           // 2. 当たり判定用のメッシュ(cook 中)
+        JobHandle bakeHandle;
+        NativeArray<EntityId> bakeIds;
 
         void Awake()
         {
@@ -69,8 +100,18 @@ namespace ChaosHotel.Physics.Fracture
 
         void OnDestroy()
         {
-            // 計算の途中でシーン終了などで消された場合、ジョブの完了を待ってからネイティブメモリを解放する(リーク防止)
+            // 割れる途中でシーン終了などで消された場合、ジョブの完了を待ってからネイティブメモリを解放し、
+            // まだ破片に渡していないメッシュも破棄する(リーク防止)
             pendingTask?.Dispose();
+            if (stage == Stage.Baking)
+            {
+                bakeHandle.Complete();
+                if (bakeIds.IsCreated) bakeIds.Dispose();
+                if (pendingPieces != null)
+                    foreach (var piece in pendingPieces) Destroy(piece.mesh);
+                if (pendingColliders != null)
+                    foreach (var mesh in pendingColliders) Destroy(mesh);
+            }
             if (health != null) health.Died -= OnHealthDepleted;
         }
 
@@ -112,11 +153,11 @@ namespace ChaosHotel.Physics.Fracture
 
             ResolveFractureService(); // Start より前に割れた場合(生成した直後に ForceBreak された等)にも拾えるように
             if (fractureService != null) fractureService.Request(this);
-            else ExecuteBreak(); // サービスが無いシーンでは今まで通りその場で割れる
+            else BeginBreak(); // サービスが無いシーンでは順番待ちせずにすぐ始める
         }
 
-        // FractureServiceから順番が回ってきた時に呼ばれる。実際に破片を作って入れ替える
-        public void ExecuteBreak()
+        // FractureServiceから順番が回ってきた時に呼ばれる。割れる処理を始める(以降は StepBreak で進める)
+        internal void BeginBreak()
         {
             if (isFragment)
             {
@@ -136,7 +177,11 @@ namespace ChaosHotel.Physics.Fracture
             var settings = Profile.ToSettings();
             settings.density = GetEffectiveDensity(volume, settings.density);
 
-            var context = new BreakContext
+            // 立体テクスチャの座標の基準: 割れた瞬間のワールド座標 → 元の物体の座標
+            // 元の物体は「ローカル軸・メートル単位」。拡大率を掛け戻すので、引き伸ばした箱でも模様の大きさが揃う
+            Matrix4x4 solidFrame = hasSolidFrame ? localToSolid : Matrix4x4.Scale(transform.lossyScale);
+
+            context = new BreakContext
             {
                 settings = settings,
                 baseMaterial = baseMaterial,
@@ -144,48 +189,87 @@ namespace ChaosHotel.Physics.Fracture
                 positionAtBreak = transform.position,
                 rotationAtBreak = transform.rotation,
                 volumeAtBreak = volume,
+                worldToSolid = solidFrame * transform.worldToLocalMatrix,
             };
-
-            if (settings.pattern == FractureMaterialProfile.BreakPattern.GlassPanel)
-            {
-                // 2Dの計算なので軽い。即座に終わる
-                SpawnPieces(GlassFracture.Build(impactPoint, bounds, Mathf.Max(2, fragmentCount)), context);
-                Destroy(gameObject);
-                return;
-            }
 
             var meshFilter = GetComponent<MeshFilter>();
             Mesh sourceMesh = meshFilter != null ? meshFilter.sharedMesh : null;
-            if (sourceMesh == null)
+
+            if (settings.pattern == FractureMaterialProfile.BreakPattern.GlassPanel || sourceMesh == null)
             {
-                // 元メッシュの情報自体が無いので、箱分割+ゴツゴツ塊で作る
-                SpawnPieces(ChunkFracture.Build(impactPoint, bounds, fragmentCount, settings.jitter), context);
-                Destroy(gameObject);
-                return;
+                // ガラス(2Dの計算)と予備の塊(箱分割+ゴツゴツ塊。元メッシュの情報自体が無い物)は軽いので、
+                // 計算はその場で済ませて、下ごしらえの段階から始める
+                var pieces = settings.pattern == FractureMaterialProfile.BreakPattern.GlassPanel
+                    ? GlassFracture.Build(impactPoint, bounds, Mathf.Max(2, fragmentCount))
+                    : ChunkFracture.Build(impactPoint, bounds, fragmentCount, settings.jitter);
+                // ジョブを通らないので、立体テクスチャの座標はここで書く(破片のメッシュはワールド軸・破片の中心が原点)
+                foreach (var piece in pieces)
+                    FractureMeshUtility.WriteSolidCoords(piece.mesh, context.worldToSolid * Matrix4x4.Translate(piece.center));
+                StartBaking(pieces);
+            }
+            else
+            {
+                // ボロノイで割る。重いので計算はワーカースレッドで複数フレームかけ、計算中も元の物体は普通に動き続ける(空中で止まらない)
+                var seeds = VoronoiFracture.GenerateSeeds(impactPoint, bounds, Mathf.Max(2, fragmentCount));
+                pendingTask = new VoronoiFractureTask();
+                pendingTask.Schedule(
+                    FractureMeshUtility.GetWorldVertices(transform, sourceMesh), sourceMesh.triangles, seeds, bounds,
+                    VoronoiFracture.GetGrainAxis(transform, sourceMesh), settings.grainStretch);
+                stage = Stage.Computing;
             }
 
-            // ボロノイで割る。重いので計算はワーカースレッドで複数フレームかけ、計算中も元の物体は普通に動き続け(空中で止まらない)、
-            // 全部の破片の計算が終わったら1フレームで一斉に入れ替える(破片がバラバラに遅れて出てくるのを防ぐ)
-            var seeds = VoronoiFracture.GenerateSeeds(impactPoint, bounds, Mathf.Max(2, fragmentCount));
-            pendingTask = new VoronoiFractureTask();
-            pendingTask.Schedule(
-                FractureMeshUtility.GetWorldVertices(transform, sourceMesh), sourceMesh.triangles, seeds, bounds,
-                VoronoiFracture.GetGrainAxis(transform, sourceMesh), settings.grainStretch);
-            StartCoroutine(WaitAndSwap(context));
+            // 以降の段階を進めてもらう。サービスが無いシーンでは、自分のコルーチンで毎フレーム進める
+            if (fractureService != null) fractureService.TrackInFlight(this);
+            else StartCoroutine(StepUntilFinished());
         }
 
-        IEnumerator WaitAndSwap(BreakContext context)
+        // 割れる処理を1段階だけ進める。ジョブがまだ終わっていなければ何もしない
+        // FractureService が、1フレームの時間の予算内で呼ぶ(1回の呼び出しで重い処理は1段階分だけ)
+        internal StepResult StepBreak()
         {
-            // 計算が終わるまで待つ(この間も元の物体はその場に残り、普通に動き続ける)
-            while (!pendingTask.IsCompleted)
+            switch (stage)
+            {
+                case Stage.Computing:
+                    if (!pendingTask.IsCompleted) return StepResult.Waiting;
+                    var pieces = pendingTask.Complete(context.volumeAtBreak, minFragmentVolume, context.worldToSolid);
+                    pendingTask = null;
+                    StartBaking(pieces);
+                    return StepResult.Progressed;
+
+                case Stage.Baking:
+                    if (!bakeHandle.IsCompleted) return StepResult.Waiting;
+                    bakeHandle.Complete();
+                    bakeIds.Dispose();
+
+                    // 全部そろってから、元の物体と破片を同じフレームで一斉に入れ替える
+                    SpawnPieces(pendingPieces, pendingColliders, context);
+                    pendingPieces = null; // 破片に渡したので、OnDestroy で破棄しないように
+                    pendingColliders = null;
+                    stage = Stage.None;
+                    Destroy(gameObject);
+                    return StepResult.Finished;
+
+                default:
+                    return StepResult.Finished;
+            }
+        }
+
+        // 当たり判定用のメッシュを作って、cook をジョブで始める(入れ替えのフレームで重い計算をしないように)
+        void StartBaking(List<FracturePiece> pieces)
+        {
+            pendingPieces = pieces;
+            pendingColliders = new Mesh[pieces.Count];
+            for (int i = 0; i < pieces.Count; i++)
+                pendingColliders[i] = FractureMeshUtility.BuildInsetColliderMesh(pieces[i].mesh);
+            bakeHandle = ColliderBaker.Schedule(pendingColliders, out bakeIds);
+            stage = Stage.Baking;
+        }
+
+        // サービスが無いシーン用: 毎フレーム1段階ずつ進める
+        IEnumerator StepUntilFinished()
+        {
+            while (StepBreak() != StepResult.Finished)
                 yield return null;
-
-            var pieces = pendingTask.Complete(context.volumeAtBreak, minFragmentVolume);
-            pendingTask = null;
-
-            // 全部そろってから、元の物体と破片を同じフレームで一斉に入れ替える
-            SpawnPieces(pieces, context);
-            Destroy(gameObject);
         }
 
         // 元オブジェクトにRigidbodyがあれば、その質量÷体積を密度として使う(無ければ素材の既定密度)
@@ -206,11 +290,12 @@ namespace ChaosHotel.Physics.Fracture
             public Vector3 positionAtBreak; // 割れた瞬間の位置と向き。破片の計算はこの姿勢で行う
             public Quaternion rotationAtBreak;
             public float volumeAtBreak;     // 子の分割数を体積比で決めるのに使う
+            public Matrix4x4 worldToSolid;  // 割れた瞬間のワールド座標 → 元の物体の座標(立体テクスチャ用)
         }
 
         // 計算済みの破片を生成して、元の物体と入れ替える
         // 計算は割れた瞬間の姿勢で行っているので、その後に移動・回転した分を破片に反映する(同じフレームなら変化なし)
-        void SpawnPieces(List<FracturePiece> pieces, BreakContext context)
+        void SpawnPieces(List<FracturePiece> pieces, Mesh[] colliders, BreakContext context)
         {
             Quaternion deltaRotation = transform.rotation * Quaternion.Inverse(context.rotationAtBreak);
             Vector3 MoveToNow(Vector3 p) => transform.position + deltaRotation * (p - context.positionAtBreak);
@@ -224,14 +309,17 @@ namespace ChaosHotel.Physics.Fracture
             var material = FragmentFactory.CreateMaterial(context.settings, context.baseMaterial);
             material.Retain();
 
-            foreach (var piece in pieces)
+            for (int i = 0; i < pieces.Count; i++)
             {
+                var piece = pieces[i];
                 Vector3 centerNow = MoveToNow(piece.center);
                 var fragment = FragmentFactory.Create(new FragmentFactory.Spawn
                 {
                     settings = context.settings,
                     material = material,
+                    interiorMaterial = context.settings.interiorMaterial,
                     mesh = piece.mesh,
+                    colliderMesh = colliders[i],
                     position = centerNow,
                     rotation = deltaRotation,
                     impactPoint = impactNow,
@@ -241,15 +329,16 @@ namespace ChaosHotel.Physics.Fracture
                     angularVelocity = moving ? rb.angularVelocity : Vector3.zero,
                 });
                 fragment.GetComponent<FragmentResources>().TrackAsDebris(fractureService); // 破片数の上限に数える
-                ConfigureChild(fragment, piece.mesh, context);
+                ConfigureChild(fragment, piece, context);
             }
 
             material.Release();
         }
 
         // 破片がさらに割れるかどうかを決めて、割れるならBreakableを付ける
-        void ConfigureChild(GameObject fragment, Mesh mesh, BreakContext context)
+        void ConfigureChild(GameObject fragment, FracturePiece piece, BreakContext context)
         {
+            Mesh mesh = piece.mesh;
             if (context.settings.pattern == FractureMaterialProfile.BreakPattern.GlassPanel)
             {
                 // ガラスの破片はもう一度強い衝撃を受けると消える(isFragment=trueなので新しい破片は作らない)
@@ -278,6 +367,10 @@ namespace ChaosHotel.Physics.Fracture
             child.minSplitSize = minSplitSize;
             child.splitDepth = childDepth;
             child.minFragmentVolume = minFragmentVolume;
+            // 立体テクスチャの基準を引き継ぐ。破片のメッシュは「割れた瞬間のワールド軸、破片の中心が原点」なので、
+            // 破片のローカル座標 → 割れた瞬間のワールド座標(中心を足す)→ 元の物体の座標
+            child.hasSolidFrame = true;
+            child.localToSolid = context.worldToSolid * Matrix4x4.Translate(piece.center);
             // 大きい破片は落ちて地面に当たった時に砕けてほしいので、生成直後の無視時間は短くする
             // (長いと、すぐ着地した破片が割れずに転がるだけになる)
             CopyDamageSettingsTo(child, 0.15f);

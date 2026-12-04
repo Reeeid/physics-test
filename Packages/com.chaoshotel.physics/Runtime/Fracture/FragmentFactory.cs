@@ -10,8 +10,10 @@ namespace ChaosHotel.Physics.Fracture
         public struct Spawn
         {
             public FractureSettings settings;
-            public SharedMaterial material;    // CreateMaterialで作った、この破壊の全破片で共有するマテリアル
+            public SharedMaterial material;    // CreateMaterialで作った、この破壊の全破片で共有するマテリアル(外側)
+            public Material interiorMaterial;  // 切り口(サブメッシュ1)のマテリアル。null なら外側と同じ。アセットをそのまま使う(複製しない)
             public Mesh mesh;
+            public Mesh colliderMesh;          // 当たり判定用のメッシュ。ColliderBaker で下ごしらえ(cook)済みのもの
             public Vector3 position;
             public Quaternion rotation;        // 割れた瞬間から入れ替えまでに元の物体が回転した分
             public Vector3 impactPoint;
@@ -73,18 +75,25 @@ namespace ChaosHotel.Physics.Fracture
             fragment.transform.SetPositionAndRotation(spawn.position, spawn.rotation);
 
             fragment.AddComponent<MeshFilter>().sharedMesh = spawn.mesh;
-            fragment.AddComponent<MeshRenderer>().sharedMaterial = spawn.material.Material;
+            // マテリアルはサブメッシュの数だけ割り当てる(多く渡すと、余った分で最後のサブメッシュがもう一度描かれてしまう)
+            // ボロノイの破片はサブメッシュ1が切り口なので、断面用のマテリアルを割り当てる
+            var outer = spawn.material.Material;
+            fragment.AddComponent<MeshRenderer>().sharedMaterials = spawn.mesh.subMeshCount >= 2
+                ? new[] { outer, spawn.interiorMaterial != null ? spawn.interiorMaterial : outer }
+                : new[] { outer };
 
             // 当たり判定は最初から正確な形(凸MeshCollider)にする。箱で代用すると、斜めに切れた破片の外枠の箱が
             // 隣の破片の箱と大きく重なり、生成した瞬間に押し離し合って爆発したように崩れてしまう
-            // さらに当たり判定だけわずかに内側に縮めて、ぴったり噛み合った破片同士が生成時に押し合わないようにする
-            var colliderMesh = FractureMeshUtility.BuildInsetColliderMesh(spawn.mesh);
+            // 当たり判定用のメッシュはわずかに内側に縮めてあり(ぴったり噛み合った破片同士が生成時に押し合わないように)、
+            // 下ごしらえ(cook)も ColliderBaker で済んでいる。convex と cookingOptions を下ごしらえと同じにしてから
+            // sharedMesh を入れること(順番が逆だと、凸でない形で一度計算してから凸で計算し直す無駄が出る)
             var meshCollider = fragment.AddComponent<MeshCollider>();
-            meshCollider.sharedMesh = colliderMesh;
             meshCollider.convex = true; // 動くRigidbodyで使うには凸形状が必須
+            meshCollider.cookingOptions = ColliderBaker.Options;
+            meshCollider.sharedMesh = spawn.colliderMesh;
 
             // 破片が消える時に、このメッシュ2つとマテリアル(共有分の参照)も破棄する
-            fragment.AddComponent<FragmentResources>().Init(spawn.mesh, colliderMesh, spawn.material);
+            fragment.AddComponent<FragmentResources>().Init(spawn.mesh, spawn.colliderMesh, spawn.material);
 
             var settings = spawn.settings;
             var rb = fragment.AddComponent<Rigidbody>();
