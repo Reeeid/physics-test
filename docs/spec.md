@@ -34,6 +34,8 @@ CAPCOM GAMES COMPETITION 2027 向けの、物理カオスなホテルゲーム�
   - 掴んでいる間はプレイヤーの体と当たらない
   - 回転の減速を強める(離したら元に戻す)
 - 2.5m 以上離れたら自動で手放す。掴めるのは同時に1個だけ。
+- 入力は `GrabberMouseInput`(左クリックを押したら掴み、離したら手放す)に分けてある。Grabber は入力を読まず、`UpdateAim()` / `TryGrab()` / `Release()` を公開する。GrabberMouseInput が付いていなければ Grabber の Awake で自動で付く(入力を分ける前のシーンも、保存し直さずにそのまま動くように)。
+- 掴む対象を探すレイは `grabMask`(既定は全レイヤー)。
 - 未対応(課題): 重い物を引きずった時に、プレイヤー側が引っ張られる。
 
 ## 3. 体力とダメージ(物・客・プレイヤー共通)
@@ -91,26 +93,43 @@ CAPCOM GAMES COMPETITION 2027 向けの、物理カオスなホテルゲーム�
   - 区切りたい所は3cm以上離す
   - 梁は区画ごとに分ける
   - 間仕切りは天井から離す
-- サンプル: `HotelBlockBuilder`(3階建て、2×2区画)、`StructureTestBuilder`(2階建て)。コンポーネント名を右クリックして生成する。
+- サンプル: `HotelBlockBuilder`(3階建て、2×2区画)、`StructureTestBuilder`(2階建て)。コンポーネント名を右クリックして生成する(パッケージの `Samples/`)。
 
 ## 6. 全体の構成と、VContainer・Burst の役割
 
+物理まわりは UPM の埋め込みパッケージ `Packages/com.chaoshotel.physics/`(asmdef `ChaosHotel.Physics`)にまとめてあり、友人のプロジェクトにもそのまま渡せる。ゲーム側(プレイヤー・カメラ・検証用の道具・LifetimeScope)は `Assets/script/`(asmdef `ChaosHotel.Game`)に残す。
+
+| 場所 | 名前空間 | 中身 |
+|---|---|---|
+| `Runtime/`(直下) | `ChaosHotel.Physics` | `RegisterChaosPhysics()`、`ChaosPhysicsServices` |
+| `Runtime/Fracture/` | `ChaosHotel.Physics.Fracture` | Breakable、ボロノイ + Burst、ガラス、破片、`FractureShaders` |
+| `Runtime/Health/` | `ChaosHotel.Physics.Damage` | Health、ImpactDamage、HealthService(`Health` クラスと名前空間の衝突を避けて Damage) |
+| `Runtime/Structure/` | `ChaosHotel.Physics.Structure` | StructuralMember、StructureGraph、StructureService |
+| `Runtime/Grab/` | `ChaosHotel.Physics.Grab` | Grabber、GrabberMouseInput、Grabbable |
+| `Editor/` | `ChaosHotel.Physics.Editor` | StructurePreview |
+| `Samples/` | `ChaosHotel.Physics.Samples` | HotelBlockBuilder、StructureTestBuilder |
+
 ```
-VContainer(GameLifetimeScope)
+VContainer(GameLifetimeScope → builder.RegisterChaosPhysics())
   ├─ FractureService  (ITickable) 破壊の順番待ち(1フレーム20件)・破片数の上限
   ├─ StructureService (ITickable) 支えのグラフ
   └─ HealthService    (ITickable) 体力の自然回復
-  → シーン内の Breakable / StructuralMember / Health に [Inject] で渡す
+  → 起動時に、シーン内の Breakable / StructuralMember / Health に [Inject] で渡す
+  → 同じサービスを ChaosPhysicsServices にも置く(実行中に生まれた物は、Start などでここから拾う)
 ```
 
 **VContainer の役割:「サービスを1つだけ作って、必要なコンポーネントに配る」係**
 - FractureService などは MonoBehaviour ではない普通の C# クラス。`ITickable` を実装すると VContainer が毎フレーム `Tick()` を呼ぶ。シーンに Update を持つ管理オブジェクトを置かずに済む。
+- 登録はパッケージの拡張メソッド `builder.RegisterChaosPhysics()` にまとめてある。GameLifetimeScope はこれを呼ぶだけ。
 - シーンに置いた Breakable などには、起動時に `[Inject] Construct(...)` でサービスが渡される。割れて後から生まれた破片には、親が自分のサービスを手で渡す。
+- 起動時の注入はシーンにある(アクティブな)物にしか届かないので、コンテナを作った時に `ChaosPhysicsServices`(static)にも同じサービスを置く。`[Inject]` で渡されていない Breakable / StructuralMember / Health(実行中に Instantiate した物、起動時に非アクティブだった物)は、Start(Breakable は割れる時にも)でここから拾う。スコープが破棄されたら空にする。
 - 利点:
-  - シングルトンや FindObjectOfType に頼らない
+  - シングルトンや FindObjectOfType に頼らない(static な参照は、注入が届かない物のための予備)
   - サービスを差し替え・テストしやすい
   - 数千個の物が Update を持たずに済む
-- 注意: GameLifetimeScope がシーンに無いとサービスは null。その場合、破壊はその場で実行され、上限と回復は無効になる。
+- 注意: LifetimeScope(`RegisterChaosPhysics()`)がシーンに無いとサービスは null。その場合、破壊はその場で実行され、上限と回復は無効になり、StructuralMember は警告を出す。
+- ドメインをリロードしない設定(Enter Play Mode Options)への対策として、static な状態(`Health.AnyDamaged`、`StructureService.DebugLog`、素材の既定値のキャッシュ、`ChaosPhysicsServices`)は `[RuntimeInitializeOnLoadMethod(SubsystemRegistration)]` で Play の開始時に初期化する。
+- URP の無いプロジェクトでも動くよう、コードで作るマテリアルのシェーダーは `FractureShaders.DefaultLit`(URP/Lit → Standard → 色だけ出る簡単なシェーダーの順に探す)を使う。
 
 **Burst の役割:「重い数値計算を、ネイティブの速さでワーカースレッドで動かす」係**
 - 3D ボロノイの切り出し(`FractureCellJob`)だけに使っている。セル1個につきジョブ1個を並列に走らせる。

@@ -1,4 +1,5 @@
 using UnityEngine;
+using ChaosHotel.Physics.Grab;
 
 // Cameraに付ける。画面中央に照準を表示し、Grabberが掴める物を狙っている時は色を変える
 public class Crosshair : MonoBehaviour

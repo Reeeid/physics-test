@@ -2,12 +2,12 @@
 
 「この柱を抜いたら、この一角は終わる」を実現する仕組み。部材を頂点、触れ合っている所を辺としたグラフで、**支えのつながりだけ**を見る(荷重や耐荷重の計算はしない)。
 
-関係するファイル:
-- `Structure/StructureGraph.cs`(グラフと判定。ゲーム中とエディタで共通)
-- `Structure/StructuralMember.cs`(部材)
-- `Structure/StructureService.cs`(ゲーム中の管理)
+関係するファイル(`Packages/com.chaoshotel.physics/` の下、名前空間 `ChaosHotel.Physics.Structure`):
+- `Runtime/Structure/StructureGraph.cs`(グラフと判定。ゲーム中とエディタで共通)
+- `Runtime/Structure/StructuralMember.cs`(部材)
+- `Runtime/Structure/StructureService.cs`(ゲーム中の管理)
 - `Editor/StructurePreview.cs`(エディタでのつながり表示)
-- `Structure/HotelBlockBuilder.cs` / `StructureTestBuilder.cs`(サンプルの建物を生成)
+- `Samples/HotelBlockBuilder.cs` / `StructureTestBuilder.cs`(サンプルの建物を生成)
 
 ## 使い方
 
@@ -31,7 +31,7 @@
 
 ### 1. 繋がりの検出
 
-部材の外形(AABB)を3cm広げて `Physics.OverlapBox` し、触れている物を調べる。
+部材の外形(AABB)を3cm広げて `Physics.OverlapBox` し、触れている物を調べる。調べるレイヤーは `StructureGraph.Discover(node, layerMask)` で絞れる(ゲーム中とエディタの表示は全レイヤー)。
 
 - 部材同士: 2つのAABBの重なり方で辺の種類を決める
   - 水平な面で接している → **載っている**
@@ -80,6 +80,7 @@
 ## ゲーム中の管理(StructureService)
 
 - 部材が登録されたら、次の Tick でまとめて繋がりを検出する(全部の部材の登録が終わってから)。
+- 部材は Start で登録する。起動時の注入が届かなかった部材(実行中に Instantiate した物など)は、`ChaosPhysicsServices.Structure` から StructureService を拾う。それも無ければ警告を出す。
 - 部材が消えた(割れて破片に入れ替わった)・外れた(落ちた/掴んで引き抜いた)時だけ、グラフをたどり直す。
 - 計算は部材数 N に対して O(N)。グラフが変わったフレームだけ。
 - 立っている部材は Kinematic なので、物理エンジンの負荷はほぼかからない。

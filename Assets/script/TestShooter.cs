@@ -1,6 +1,7 @@
 using System;
 using UnityEngine;
 using UnityEngine.InputSystem;
+using ChaosHotel.Physics.Fracture;
 
 // 検証用: 右クリックで弾を発射する。体力やしきい値を狙った場所でピンポイントに試すためのツール
 // マウスホイールで弾の速さ(パワー)を上げ下げできる。画面左下に今の速さ・運動量・運動エネルギーを表示する
@@ -45,7 +46,7 @@ public class TestShooter : MonoBehaviour
         bullet.transform.position = transform.position + transform.forward * 0.6f; // カメラのすぐ前から発射(自分に当たらないように)
 
         if (bulletMaterial == null)
-            bulletMaterial = new Material(Shader.Find("Universal Render Pipeline/Lit")) { color = bulletColor };
+            bulletMaterial = new Material(FractureShaders.DefaultLit) { color = bulletColor }; // URP が無くても null にならないシェーダー
         bullet.GetComponent<Renderer>().sharedMaterial = bulletMaterial;
 
         var rb = bullet.AddComponent<Rigidbody>();

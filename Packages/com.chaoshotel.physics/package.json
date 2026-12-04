@@ -1,0 +1,13 @@
+{
+  "name": "com.chaoshotel.physics",
+  "version": "0.1.0",
+  "displayName": "Chaos Hotel Physics",
+  "description": "掴む・壊す・建物が崩れる、を扱う物理まわりの部品(ボロノイ破壊 + Burst、体力と衝撃ダメージ、建物の支えのグラフ、掴む)。VContainer が必要(README を参照)。",
+  "unity": "6000.4",
+  "dependencies": {
+    "com.unity.burst": "1.8.28",
+    "com.unity.collections": "6.4.0",
+    "com.unity.mathematics": "1.3.3",
+    "com.unity.inputsystem": "1.19.0"
+  }
+}

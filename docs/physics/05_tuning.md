@@ -46,6 +46,14 @@
 
 コード内の定数: 接触とみなす隙間3cm(`StructureGraph.ContactTolerance`)、横付けの段数2(`MaxLateralHops`)、落ちるまでのきしみ0.15〜0.45秒(`StructureService`)。
 
+## Grabber
+
+| 項目 | 既定 | 意味 |
+|---|---|---|
+| grabMask | 全レイヤー | 掴む対象を探すレイが当たるレイヤー |
+
+(他の値は [01](01_grab_and_impact.md) と [api_reference](../api_reference.md) を参照)
+
 ## 破片
 
 | 項目 | 既定 | 意味 |

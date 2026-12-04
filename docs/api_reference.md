@@ -1,6 +1,18 @@
 # API リファレンス
 
-`Assets/script/` 以下のクラスの公開 API。名前空間は使っていない(すべてグローバル)。仕様は [spec.md](spec.md)、仕組みは [physics/](physics/README.md)。
+クラスごとの公開 API。仕様は [spec.md](spec.md)、仕組みは [physics/](physics/README.md)。
+
+物理まわりは UPM の埋め込みパッケージ `Packages/com.chaoshotel.physics/` にある。ゲーム側(`Assets/script/`、asmdef `ChaosHotel.Game`)は名前空間なし(グローバル)。
+
+| 場所(パッケージ内) | asmdef | 名前空間 |
+|---|---|---|
+| `Runtime/` 直下 | ChaosHotel.Physics | `ChaosHotel.Physics` |
+| `Runtime/Fracture/` | ChaosHotel.Physics | `ChaosHotel.Physics.Fracture` |
+| `Runtime/Health/` | ChaosHotel.Physics | `ChaosHotel.Physics.Damage`(`Health` クラスと同じ名前の名前空間は型と衝突するため) |
+| `Runtime/Structure/` | ChaosHotel.Physics | `ChaosHotel.Physics.Structure` |
+| `Runtime/Grab/` | ChaosHotel.Physics | `ChaosHotel.Physics.Grab` |
+| `Editor/` | ChaosHotel.Physics.Editor(Editor のみ) | `ChaosHotel.Physics.Editor` |
+| `Samples/` | ChaosHotel.Physics.Samples | `ChaosHotel.Physics.Samples` |
 
 凡例:
 - **[Inspector]**: Inspector で設定する public フィールド(括弧内は既定値)
@@ -11,12 +23,24 @@
 
 ## 起動・DI
 
-### GameLifetimeScope : LifetimeScope
-シーンに1つ置く。`FractureService` / `StructureService` / `HealthService` を `RegisterEntryPoint().AsSelf()` で登録する。起動時に、シーン内の `Breakable` / `StructuralMember` / `Health` へ注入する。
+### GameLifetimeScope : LifetimeScope(ゲーム側)
+シーンに1つ置く。`builder.RegisterChaosPhysics()` を呼ぶだけ。
+
+### ChaosPhysicsContainerBuilderExtensions(static、`ChaosHotel.Physics`)
+- `RegisterChaosPhysics(this IContainerBuilder)`:
+  - `FractureService` / `StructureService` / `HealthService` を `RegisterEntryPoint().AsSelf()` で登録する
+  - コンテナができたら `ChaosPhysicsServices` にサービスを置き、シーン内の `Breakable` / `StructuralMember` / `Health` へ注入する
+  - スコープが破棄されたら `ChaosPhysicsServices` を空にする
+
+### ChaosPhysicsServices(static、`ChaosHotel.Physics`)
+サービスの static な参照。`[Inject]` が届かない物(実行中に Instantiate した物、起動時に非アクティブだった物)が拾う。
+- `Fracture`(FractureService)、`Structure`(StructureService)、`Health`(HealthService)。スコープが無い時は null
+- `IsAvailable`: サービスがセットされているか
+- Play の開始時(`SubsystemRegistration`)に空にする
 
 ---
 
-## 体力(Assets/script/Health/)
+## 体力(Runtime/Health/、名前空間 ChaosHotel.Physics.Damage)
 
 ### struct DamageInfo
 | フィールド | 型 | 意味 |
@@ -29,8 +53,8 @@
 物・客・プレイヤー共通の体力。
 - [Inspector] `maxHealth`(3)、`regenPerSecond`(0.2)、`regenDelay`(5秒)
 - プロパティ: `Current`、`Ratio`、`IsDead`、`LastDamageTime`、`Service`(HealthService)
-- イベント: `Damaged(Health, DamageInfo)`、`Died(Health, DamageInfo)`
-- `[Inject] Construct(HealthService)`
+- イベント: `Damaged(Health, DamageInfo)`、`Died(Health, DamageInfo)`、static `AnyDamaged(Health, DamageInfo)`(どの Health でも。Play の開始時に購読を空にする)
+- `[Inject] Construct(HealthService)`。渡されていなければ Start で `ChaosPhysicsServices.Health` から拾う
 - `ApplyDamage(DamageInfo)`: 体力を減らす。0 になったら `Died` を出す
 - `Heal(float)`: 回復する(死んでいたら何もしない)
 - `ResetToFull()`: 全回復して生き返らせる(maxHealth を変えた後や、日の切り替わりに)
@@ -46,7 +70,7 @@
 
 ---
 
-## 破壊(Assets/script/Breakable.cs, Assets/script/Fracture/)
+## 破壊(Runtime/Fracture/、名前空間 ChaosHotel.Physics.Fracture)
 
 ### Breakable : MonoBehaviour  `[RequireComponent(Health, ImpactDamage)]`
 体力が 0 になったら破片に分解する。
@@ -56,10 +80,10 @@
   - `isFragment`(ガラスの破片用。割れると消えるだけ)
   - `splitDepth`(非表示)
 - プロパティ: `IsBroken`、`Profile`、`Health`
-- `[Inject] Construct(FractureService, HealthService)`
+- `[Inject] Construct(FractureService, HealthService)`。FractureService が渡されていなければ、Start と割れる時に `ChaosPhysicsServices.Fracture` から拾う
 - `ForceBreak(Vector3 worldPoint)`: 体力に関係なく割る(FractureService の順番待ちに入る)
 - `ExecuteBreak()`: FractureService から呼ばれ、実際に割る
-- 古いシーンの `durability` は、最初の OnValidate で一度だけ Health / ImpactDamage に引き継ぐ
+- Health / ImpactDamage は RequireComponent で必ず付いている前提で、GetComponent で取るだけ(`AddComponent<Breakable>()` の直後でも取れる)
 
 ### FractureService  [Service]
 - 定数: `MaxBreaksPerFrame = 20`、`MaxDebris = 500`
@@ -71,7 +95,7 @@
 メニュー Create > Chaos Hotel > Fracture Material Profile。
 - `enum BreakPattern { Voronoi, GlassPanel }`
 - [Inspector] `pattern`、`explosionForce`、`blastRadius`、`drag`、`grainStretch`、`jitter`、`density`、`fallbackColor`、`transparent`
-- `static GetDefault(Breakable.FragmentMaterial)`: コード内で作る既定値(木 / 石 / ガラス)
+- `static GetDefault(Breakable.FragmentMaterial)`: コード内で作る既定値(木 / 石 / ガラス)。Play の開始時に作り直す
 - `ToSettings()` → `FractureSettings`(1回の破壊で使う値のコピー)
 
 ### struct FracturePiece
@@ -106,6 +130,9 @@
 - `CreateMaterial(FractureSettings, Material base)` → `SharedMaterial`(1回の破壊で1つ)
 - `Create(Spawn)` → `GameObject`(MeshFilter / Renderer / 凸 MeshCollider / Rigidbody / Grabbable / FragmentResources)
 
+### FractureShaders(static)
+- `DefaultLit`: コードでマテリアルを作る時のシェーダー。URP/Lit → Standard → Sprites/Default → UI/Default → Unlit/Color の順に探し、どれも無ければエラー表示用(ピンク)。破片の代わりの色・サンプルの建物・TestShooter の弾で使う
+
 ### FragmentResources : MonoBehaviour / class SharedMaterial
 破片が消える時に、メッシュ2つを破棄し、マテリアルの参照を返す。
 - `FragmentResources.Init(visual, collider, SharedMaterial)`
@@ -114,13 +141,13 @@
 
 ---
 
-## 建物の構造(Assets/script/Structure/)
+## 建物の構造(Runtime/Structure/、名前空間 ChaosHotel.Physics.Structure)
 
 ### StructuralMember : MonoBehaviour  `[DisallowMultipleComponent]`
 - `enum CollapseScale { Small, Large }`
 - [Inspector] `isAnchor`、`collapse`(Small)、`pullable`(true)、`showGizmo`(true)
 - プロパティ: `WorldBounds`、`IsDetached`、`IsFalling`(きしみ中)
-- `[Inject] Construct(StructureService)`
+- `[Inject] Construct(StructureService)`。渡されていなければ Start で `ChaosPhysicsServices.Structure` から拾う(それでも無ければ警告)
 - `Detach()`: 構造から外して物理で落とす(Grabber が掴んだ時にも呼ぶ)
 - `static ComputeBounds(GameObject)`: トリガー以外のコライダー全体の AABB
 - Awake で Rigidbody を Kinematic にする(無ければ 密度 × 体積 の質量で追加する)
@@ -133,30 +160,25 @@
   - bearingMode / originalSupports / lateralHops / supportLost
   - `IsAnchor` / `IsSupported` / `ShouldFall`
 - `Edge`: a / b / bearing / upper / contactCenter / `Other(node)`
-- `Add(member, bounds)`、`Remove(node)`、`Clear()`、`Discover(node)`(OverlapBox で辺を張る)、`Solve()`
+- `Add(member, bounds)`、`Remove(node)`、`Clear()`、`Solve()`
+- `Discover(node)` / `Discover(node, LayerMask)`: OverlapBox で辺を張る。LayerMask を省くと全レイヤー(StructureService と StructurePreview はこちら)
 
 ### StructureService  [Service]
-- `static DebugLog`(false。true で落ちた理由を Console に出す)
+- `static DebugLog`(false。true で落ちた理由を Console に出す。Play の開始時に false に戻す)
 - `Nodes`、`Register(StructuralMember)`、`Unregister(StructuralMember)`
 
 ### StructureGizmos(static)
 `NodeColor(node)`、`DrawNode(node, falling)`、色の定数(Anchor / Supported / SupportedLarge / Hanging / Unsupported / BearingLine / LateralLine)
 
-### StructurePreview(Editor、static、`[InitializeOnLoad]`)
+### StructurePreview(Editor/、名前空間 ChaosHotel.Physics.Editor、static、`[InitializeOnLoad]`)
 メニュー Chaos Hotel > 構造のつながりを表示。変更のたびに StructureGraph を作り直して Scene ビューに描く。
 
-### HotelBlockBuilder / StructureTestBuilder : MonoBehaviour
+### HotelBlockBuilder / StructureTestBuilder : MonoBehaviour(Samples/、名前空間 ChaosHotel.Physics.Samples)
 サンプルの建物を生成する(コンテキストメニュー「ホテル棟を生成」/「テスト用の建物を生成」)。寸法・体力のしきい値は Inspector で設定する。
 
 ---
 
-## プレイヤー・操作
-
-### PlayerController : MonoBehaviour  `[RequireComponent(Rigidbody)]`
-[Inspector] `moveSpeed`(4)、`lookSpeed`(0.1)、`mass`(15)、`acceleration`(15)、`flyMode`(true)、`verticalSpeed`(4)
-
-### CameraLook : MonoBehaviour
-上下の視点。[Inspector] `lookSpeed`
+## 掴む(Runtime/Grab/、名前空間 ChaosHotel.Physics.Grab)
 
 ### Grabber : MonoBehaviour  `[DisallowMultipleComponent]`
 Main Camera に1つだけ付ける(Camera が無い GameObject では警告を出して無効になる)。
@@ -164,14 +186,31 @@ Main Camera に1つだけ付ける(Camera が無い GameObject では警告を�
   - `grabDistance`(4)、`holdDistance`(1.5)
   - `positionSpring`(60 /s²)、`dampingRatio`(1)、`maxGrabForce`(300N)
   - `heldAngularDamping`(2)、`breakDistance`(2.5)、`maxGrabMass`(20)
-- `IsAimingAtGrabbable`(Crosshair が読む)
+  - `grabMask`(全レイヤー): 掴む対象を探すレイが当たるレイヤー
+- `IsAimingAtGrabbable`(Crosshair が読む)、`IsHolding`
+- 入力は読まない。入力のコンポーネントが呼ぶ:
+  - `UpdateAim()`: 毎フレーム、掴む・放すより先に呼ぶ。掴んでいた物が消えていれば後片付けし、`IsAimingAtGrabbable` を更新する
+  - `bool TryGrab()`: 正面の掴める物を掴む。既に掴んでいる時・無効な時は何もしない(false)
+  - `Release()`: 手を離す
+- Awake で `GrabberMouseInput` が無ければ自動で付ける(入力を分ける前のシーンもそのまま動くように)
+
+### GrabberMouseInput : MonoBehaviour  `[RequireComponent(Grabber)]` `[DisallowMultipleComponent]`
+Grabber のマウス入力。左クリックを押したら `TryGrab()`、離したら `Release()`。Grabber が無効な時・マウスが無い時は何もしない。別の入力を使う時は、これを無効にしておく(無効でも付いていれば自動では足されない)
 
 ### Grabbable : MonoBehaviour  `[RequireComponent(Rigidbody)]`
 掴める物の目印と物理の安全弁。[Inspector] `maxSpeed`(10)、`maxDepenetrationSpeed`(2)。Awake で solverIterations 12/4、sleepThreshold 0.01 に設定する。
+
+## プレイヤー・操作(ゲーム側、Assets/script/)
+
+### PlayerController : MonoBehaviour  `[RequireComponent(Rigidbody)]`
+[Inspector] `moveSpeed`(4)、`lookSpeed`(0.1)、`mass`(15)、`acceleration`(15)、`flyMode`(true)、`verticalSpeed`(4)
+
+### CameraLook : MonoBehaviour
+上下の視点。[Inspector] `lookSpeed`
 
 ### Crosshair : MonoBehaviour
 画面中央の点。掴める物を狙うと色が変わる。[Inspector] `grabber`、`normalColor`、`aimColor`、`size`
 
 ### TestShooter : MonoBehaviour
-検証用。右クリックで弾、ホイールで速さ、画面左下に速さ・運動量・エネルギーを表示する。
+検証用。右クリックで弾、ホイールで速さ、画面左下に速さ・運動量・エネルギーを表示する。弾のマテリアルは `FractureShaders.DefaultLit`。
 [Inspector] `bulletSpeed`(25)、`minSpeed`(2)、`maxSpeed`(80)、`speedStepRatio`(1.15)、`bulletMass`(2)、`bulletSize`、`bulletLifetime`、`bulletColor`

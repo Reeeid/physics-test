@@ -9,7 +9,8 @@ public const int MaxBreaksPerFrame = 20;
 `Breakable.RequestBreak` はキューに積むだけ。`Tick()` が1フレーム最大20件 `ExecuteBreak()` を呼ぶ。
 建物が連鎖的に崩れて100個の部材が同時に割れても、5フレームに分散される。VContainer の `ITickable` なので MonoBehaviour の Update を使わない。
 
-GameLifetimeScope がシーンに無い場合は、従来どおりその場で割れる(単体テスト用のシーンでも動く)。
+LifetimeScope(`builder.RegisterChaosPhysics()`)がシーンに無い場合は、従来どおりその場で割れる(単体テスト用のシーンでも動く)。
+起動時の注入が届かなかった Breakable(実行中に Instantiate した物など)は、Start と割れる時に `ChaosPhysicsServices.Fracture` から FractureService を拾うので、スコープがあれば同じ順番待ちに入る。
 
 ## 割れ方の選択(Breakable.ExecuteBreak)
 
@@ -37,7 +38,7 @@ GameLifetimeScope がシーンに無い場合は、従来どおりその場で�
 
 ### マテリアル
 - 1回の破壊につき1つだけ複製して、全破片で共有する(複製の数を減らす)。
-- TextMeshPro のシェーダーはフォントアトラスから文字をくり抜くので、破片が全部透明になる → 文字色を引き継いだ URP/Lit に差し替え。
+- TextMeshPro のシェーダーはフォントアトラスから文字をくり抜くので、破片が全部透明になる → 文字色を引き継いだ URP/Lit に差し替え(元のマテリアルが無い時も同じ。シェーダーは `FractureShaders.DefaultLit` で、URP の無いプロジェクトでは Standard などに切り替わる)。
 - Alpha Clipping を切る(切り口の平面投影UVがテクスチャの透明部分を指すと穴が開く)、Cull Off(両面描画)。
 - ガラスはアルファを素材の値に、それ以外は不透明に戻す。
 

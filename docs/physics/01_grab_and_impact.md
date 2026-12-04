@@ -22,6 +22,8 @@ rb.AddForceAtPosition(F, つまんだ点)
   - 離したら元の設定に戻す
 - **2.5m 以上離れたら手放す**。掴めるのは同時に1個だけ。
 - Grabber は Main Camera に1つだけ。以前はプレイヤー本体にも付いていて、胴体の向きにレイを飛ばして2個目を掴んでいた。今は Camera の無い GameObject に付けると、警告を出して無効になる。
+- **入力は別のコンポーネント**: Grabber 自身はマウスを読まない。同じ GameObject の `GrabberMouseInput` が毎フレーム `UpdateAim()`(掴んでいた物が消えていれば後片付け+狙っているかの判定)を呼び、左クリックを押したら `TryGrab()`、離したら `Release()` を呼ぶ。ゲームパッドなどに差し替えられるようにするため。GrabberMouseInput が無ければ Grabber の Awake が自動で付けるので、入力を分ける前のシーンも保存し直さずにそのまま動く。
+- 掴む対象を探すレイは `grabMask` のレイヤーにだけ当たる(既定は全レイヤー)。
 - 未対応: 重い物を引きずるとプレイヤーが引っ張られる(反作用)。
 
 ## 体力と壊れる判定(Health / ImpactDamage / HealthService)
@@ -44,7 +46,7 @@ impulse ≥ instantKillImpulse なら一撃で0(ガラス向け)
 
 - そっと置けばしきい値を超えないので壊れない。投げつけると強さに応じて減る。柱はしきい値を高くして、よっぽどの衝撃だけが蓄積する。
 - 触れ続けている間(`OnCollisionStay`)も同じ式。ただし**自分の重さで床に乗っている分(質量×重力×1ステップ)は差し引く**ので、置いてあるだけでは減らない。しきい値を超える力で押し付け続けると少しずつ削れる。
-- 体力の仕組みより前に置いた Breakable には、旧 `durability` をしきい値と最大体力にして Health / ImpactDamage を自動で付ける。
+- Breakable には RequireComponent で必ず Health / ImpactDamage が付いている(体力の仕組みより前の `durability` を引き継ぐ移行のコードは、シーンの移行が済んだので消した)。
 - 1日の切り替わりでの全回復は未実装(`Health.ResetToFull()` を呼べばよい形にしてある)。
 
 以下は判定の基礎になっている衝撃(impulse)の性質。

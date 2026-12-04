@@ -15,14 +15,21 @@
 
 ## 構成
 ```
-Assets/script/
-  Breakable.cs, Grabber.cs, Grabbable.cs, PlayerController.cs, CameraLook.cs, Crosshair.cs, TestShooter.cs, GameLifetimeScope.cs
-  Fracture/   破壊(FractureService, ボロノイ + Burst ジョブ, ガラス, 破片の生成と破棄)
-  Health/     体力(Health, ImpactDamage, HealthService)
-  Structure/  建物の構造(StructuralMember, StructureGraph, StructureService, サンプル生成)
-  Editor/     StructurePreview(構造のつながり表示)
+Packages/com.chaoshotel.physics/   友人に渡せる UPM の埋め込みパッケージ(物理まわり。README.md に導入手順)
+  Runtime/     asmdef ChaosHotel.Physics
+    ChaosPhysicsContainerBuilderExtensions.cs  builder.RegisterChaosPhysics()(サービスの登録とシーンへの注入)
+    ChaosPhysicsServices.cs                    サービスの static な参照(実行中に生まれた物が拾う)
+    Fracture/  破壊(Breakable, FractureService, ボロノイ + Burst ジョブ, ガラス, 破片の生成と破棄, FractureShaders)  名前空間 ChaosHotel.Physics.Fracture
+    Health/    体力(Health, ImpactDamage, HealthService)                                                          名前空間 ChaosHotel.Physics.Damage
+    Structure/ 建物の構造(StructuralMember, StructureGraph, StructureService)                                      名前空間 ChaosHotel.Physics.Structure
+    Grab/      掴む(Grabber, GrabberMouseInput, Grabbable)                                                         名前空間 ChaosHotel.Physics.Grab
+  Editor/      asmdef ChaosHotel.Physics.Editor  StructurePreview(構造のつながり表示)
+  Samples/     asmdef ChaosHotel.Physics.Samples HotelBlockBuilder, StructureTestBuilder(サンプルの建物の生成)
+Assets/script/  asmdef ChaosHotel.Game(ゲーム側。名前空間なし)
+  PlayerController.cs, CameraLook.cs, Crosshair.cs, TestShooter.cs, PlayerProjectile.cs, GameLifetimeScope.cs
 ```
-- 共有のサービス(`FractureService` / `StructureService` / `HealthService`)は VContainer の `ITickable`。`GameLifetimeScope` で登録し、`[Inject] Construct(...)` で渡す。
+- 共有のサービス(`FractureService` / `StructureService` / `HealthService`)は VContainer の `ITickable`。`GameLifetimeScope` が `builder.RegisterChaosPhysics()` で登録し、起動時にシーンへ `[Inject] Construct(...)` で渡す。渡されなかった物(実行中に Instantiate した物など)は `ChaosPhysicsServices` から拾う。
+- 体力の名前空間は `Health` クラスとの衝突を避けて `ChaosHotel.Physics.Damage`。名前空間 `ChaosHotel.Physics` の中では `Physics` が名前空間を指すので、Unity の物理は `UnityEngine.Physics.xxx` と書く。
 - MonoBehaviour は Unity との接点だけ。計算は static クラスや普通の C# クラスに分ける。
 
 ## Unity エディタの操作(Unity CLI)
