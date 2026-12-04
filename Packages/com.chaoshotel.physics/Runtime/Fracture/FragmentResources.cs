@@ -7,16 +7,18 @@ namespace ChaosHotel.Physics.Fracture
     public class FragmentResources : MonoBehaviour
     {
         Mesh visualMesh;
-        Mesh colliderMesh;
+        Mesh[] colliderMeshes; // 欠けて残った塊は、セルごとの当たり判定を複数持つ
         SharedMaterial material;
         FractureService service;
 
         internal bool countedAsDebris; // FractureServiceの破片数の上限に数えられているか
 
-        public void Init(Mesh visual, Mesh collider, SharedMaterial sharedMaterial)
+        public void Init(Mesh visual, Mesh collider, SharedMaterial sharedMaterial) => Init(visual, new[] { collider }, sharedMaterial);
+
+        public void Init(Mesh visual, Mesh[] colliders, SharedMaterial sharedMaterial)
         {
             visualMesh = visual;
-            colliderMesh = collider;
+            colliderMeshes = colliders;
             material = sharedMaterial;
             material.Retain();
         }
@@ -32,7 +34,9 @@ namespace ChaosHotel.Physics.Fracture
         {
             service?.UnregisterDebris(this);
             if (visualMesh != null) Destroy(visualMesh);
-            if (colliderMesh != null) Destroy(colliderMesh);
+            if (colliderMeshes != null)
+                foreach (var mesh in colliderMeshes)
+                    if (mesh != null) Destroy(mesh);
             material?.Release();
         }
     }

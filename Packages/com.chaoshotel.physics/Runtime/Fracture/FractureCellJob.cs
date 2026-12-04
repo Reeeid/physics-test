@@ -52,6 +52,8 @@ namespace ChaosHotel.Physics.Fracture
         public NativeList<FractureVertex> outVertices;           // 結果: 元の表面の部分(ワールド座標)。3頂点で1つの三角形
         public NativeList<FractureVertex> outCapVertices;        // 結果: 切り口の部分。表面と分けて出すのは、断面だけ別のマテリアルにするため(サブメッシュ1)
         public NativeList<int> outNeighbors;                     // 結果: 切り口を共有している(=材料がつながっている)隣のセルの種の番号
+        public NativeList<int2> outCapOwners;                    // 結果: 切り口1枚ごとに (その面の向こうの種の番号(箱の面は -1), 頂点数)。outCapVertices と同じ順番
+                                                                 // 欠ける壊れ方で、残る塊の内側に隠れる切り口(塊の中のセル同士の面)を描かないために使う
 
         const float PointEpsilonSq = 0.001f * 0.001f;
 
@@ -154,7 +156,9 @@ namespace ChaosHotel.Physics.Fracture
 
                 if (points.Length < 3) continue;
                 SortAroundCentroid(ref points, ref pointEdge, ref angles, face.xyz);
+                int before = outCapVertices.Length;
                 EmitCap(points, pointEdge, face.xyz, ref outCapVertices);
+                outCapOwners.Add(new int2(keptOwners[f], outCapVertices.Length - before));
 
                 // 切り口がある面 = 隣のセルと材料を挟んで接している面。その面の持ち主の種が隣のセル
                 // (外形の箱の面(-1)や、物体の外の空間でしか接していない二等分面は数えない)

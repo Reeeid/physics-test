@@ -40,6 +40,35 @@ namespace ChaosHotel.Physics.Structure
             dirty = true;
         }
 
+        int nextGroup;
+
+        // 欠ける壊れ方で、元の部材が「残った塊」に置き換わった(同じフレームで外して足す。間に支えを失った判定が挟まらないように)
+        //   ・塊は元の部材の支えの種類(下から載る / 横付け)を引き継ぐ。地面に立っていた部材も「下から載る」扱いにする
+        //     → 折れた柱の上半分は、下に何も無いので落ちる(上の梁にぶら下がって残らない)
+        //   ・最初にあった支えの数も引き継ぐ → 両端で支えられていた梁が折れると、片側だけに載った片割れは落ちる
+        //   ・同じ部材から分かれた塊同士はつながない
+        // 塊のつながりの検出は、他の新しい部材と同じく次の Tick でまとめて行う
+        public void Replace(StructuralMember original, IReadOnlyList<StructuralMember> parts)
+        {
+            var old = original.node;
+            bool inherit = old != null && old.modeDecided;
+            bool bearing = old != null && (old.bearingMode || old.touchesGround);
+            int originalSupports = old != null ? old.originalSupports : -1;
+            int group = ++nextGroup;
+
+            Unregister(original);
+            foreach (var part in parts)
+            {
+                Register(part);
+                part.node.group = group;
+                if (inherit)
+                {
+                    part.node.presetBearingMode = bearing;
+                    part.node.presetOriginalSupports = originalSupports;
+                }
+            }
+        }
+
         public void Unregister(StructuralMember member)
         {
             if (member.node == null) return;

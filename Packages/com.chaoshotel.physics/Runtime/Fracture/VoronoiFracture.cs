@@ -25,6 +25,26 @@ namespace ChaosHotel.Physics.Fracture
             return seeds;
         }
 
+        // 欠ける壊れ方の種。外れる範囲(衝突点から半径 chipRadius)の周りに集めて、穴の縁が細かい形になるようにする
+        //   1つ目は衝突点、残りは半径 1.5 × chipRadius の球の中に一様に散らす(物体の外形の外に出た点は、引き直すか外形に寄せる)
+        // 球の縁のセルは、そこから物体の奥まで大きく伸びる(=残る塊になる)。範囲の中心に近いセルだけが外れる
+        public static List<Vector3> GenerateChipSeeds(Vector3 impactPoint, Bounds bounds, int count, float chipRadius)
+        {
+            float spread = chipRadius * 1.5f;
+            var seeds = new List<Vector3> { ClampToBounds(impactPoint, bounds) };
+            for (int i = 1; i < count; i++)
+            {
+                Vector3 p = impactPoint;
+                for (int attempt = 0; attempt < 8; attempt++)
+                {
+                    p = impactPoint + Random.insideUnitSphere * spread;
+                    if (bounds.Contains(p)) break;
+                }
+                seeds.Add(ClampToBounds(p, bounds));
+            }
+            return seeds;
+        }
+
         // 木目の向き = 物体の一番長い辺の向き(板なら長さ方向、柱なら縦方向)。ワールド座標の単位ベクトルで返す
         public static Vector3 GetGrainAxis(Transform transform, Mesh mesh)
         {
@@ -105,6 +125,14 @@ namespace ChaosHotel.Physics.Fracture
             public NativeList<FractureVertex> surface;   // 元の表面の部分
             public NativeList<FractureVertex> caps;      // 切り口の部分
             public NativeList<int> neighbors;            // 切り口を共有している隣のセル
+            public NativeList<int2> capOwners;           // 切り口1枚ごとの (向こうのセル, 頂点数)
+        }
+
+        // 欠ける壊れ方の指定。衝突点から radius 以内に中心があるセルだけを外し、残りは塊としてまとめる
+        public struct ChipRequest
+        {
+            public Vector3 impactPoint;
+            public float radius;
         }
 
         NativeArray<FractureVertex> triangles;
@@ -135,6 +163,7 @@ namespace ChaosHotel.Physics.Fracture
                     surface = new NativeList<FractureVertex>(256, Allocator.Persistent),
                     caps = new NativeList<FractureVertex>(128, Allocator.Persistent),
                     neighbors = new NativeList<int>(8, Allocator.Persistent),
+                    capOwners = new NativeList<int2>(16, Allocator.Persistent),
                 };
                 cells.Add(cell);
 
@@ -148,6 +177,7 @@ namespace ChaosHotel.Physics.Fracture
                     outVertices = cell.surface,
                     outCapVertices = cell.caps,
                     outNeighbors = cell.neighbors,
+                    outCapOwners = cell.capOwners,
                 }.Schedule();
             }
 
@@ -159,34 +189,158 @@ namespace ChaosHotel.Physics.Fracture
         // 計算の完了を待ってMeshを作る(Meshの作成はメインスレッドでしかできない)。小さすぎる破片は捨てる
         // 割合だけで判定すると、ホテルの壁のような大きい物の「小さい破片」が人より大きくなるので、絶対的な体積でも判定する
         // worldToSolid: 割れた瞬間のワールド座標 → 元の物体の座標(立体テクスチャ用。→ FractureMeshUtility.SolidUVChannel)
-        public List<FracturePiece> Complete(float totalVolume, float minFragmentVolume, Matrix4x4 worldToSolid)
+        public List<FracturePiece> Complete(float totalVolume, float minFragmentVolume, Matrix4x4 worldToSolid) =>
+            Complete(totalVolume, minFragmentVolume, worldToSolid, null, out _);
+
+        // chip を渡すと欠ける壊れ方になる: 衝突点から chip.radius 以内に中心があるセル(と衝突点のセル)だけを破片として返し、
+        // 残りのセルは「切り口でつながっている塊」ごとに1つの FracturePart にまとめて parts に返す
+        // 残るセルが無ければ(範囲が物体全体を覆った)、全部が破片になり parts は空
+        public List<FracturePiece> Complete(float totalVolume, float minFragmentVolume, Matrix4x4 worldToSolid,
+            ChipRequest? chip, out List<FracturePart> parts)
         {
             handle.Complete();
+            parts = new List<FracturePart>();
 
-            var pieces = new List<FracturePiece>();
+            // 1. 使うセルを決める(元メッシュが無い・小さすぎるセルは捨てる)
+            //    割合だけで判定すると、ホテルの壁のような大きい物の「小さい破片」が人より大きくなるので、絶対的な体積でも判定する
+            var used = new List<int>();
+            var centers = new Dictionary<int, Vector3>();
+            var volumes = new Dictionary<int, float>();
             for (int i = 0; i < cells.Count; i++)
             {
                 var cell = cells[i];
                 if (cell.surface.Length + cell.caps.Length < 3) continue; // このセルに元メッシュが無かった(空洞部分など)
+                MeasureCell(cell, out Vector3 center, out Vector3 size);
+                float cellVolume = size.x * size.y * size.z;
+                if (cellVolume < totalVolume * 0.0005f || cellVolume < minFragmentVolume) continue;
+                used.Add(i);
+                centers[i] = center;
+                volumes[i] = cellVolume * 0.5f; // 外枠の箱の半分を体積の目安にする(凸の塊は箱の半分くらい)
+            }
 
-                Mesh mesh = FractureMeshUtility.BuildMesh(cell.surface, cell.caps, worldToSolid, out Vector3 center);
-                Vector3 b = mesh.bounds.size;
-                float cellVolume = b.x * b.y * b.z;
-                if (cellVolume < totalVolume * 0.0005f || cellVolume < minFragmentVolume)
+            // 2. 外れるセルと残るセルに分ける
+            var detached = new HashSet<int>();
+            if (chip.HasValue)
+            {
+                var c = chip.Value;
+                int nearest = -1;
+                float nearestDist = float.MaxValue;
+                foreach (int i in used)
                 {
-                    Object.Destroy(mesh); // 使わないメッシュはその場で破棄する(残すとメモリリークになる)
-                    continue;
+                    float d = Vector3.Distance(centers[i], c.impactPoint);
+                    if (d <= c.radius || i == 0) detached.Add(i); // セル0 は衝突点の種のセル。必ず外す
+                    if (d < nearestDist) { nearestDist = d; nearest = i; }
                 }
+                if (detached.Count == 0 && nearest >= 0) detached.Add(nearest); // 少なくとも1つは欠ける
+            }
+            else
+            {
+                foreach (int i in used) detached.Add(i);
+            }
 
-                pieces.Add(new FracturePiece(mesh, center, cellVolume * 0.5f)
+            // 3. 外れるセルは今まで通り1個ずつ破片にする
+            var pieces = new List<FracturePiece>();
+            foreach (int i in used)
+            {
+                if (!detached.Contains(i)) continue;
+                var cell = cells[i];
+                Mesh mesh = FractureMeshUtility.BuildMesh(cell.surface, cell.caps, worldToSolid, out Vector3 center);
+                pieces.Add(new FracturePiece(mesh, center, volumes[i])
                 {
                     cell = i,
                     neighbors = cell.neighbors.AsArray().ToArray(),
                 });
             }
 
+            // 4. 残るセルを、切り口でつながっているもの同士でまとめる(幅優先でたどる)
+            //    隣の情報は両側のジョブが別々に出すので、どちらか片方が「隣」と言えばつながっているとみなす
+            var remaining = new HashSet<int>();
+            foreach (int i in used) if (!detached.Contains(i)) remaining.Add(i);
+            var adjacency = new Dictionary<int, List<int>>();
+            foreach (int i in remaining) adjacency[i] = new List<int>();
+            foreach (int i in remaining)
+                foreach (int n in cells[i].neighbors)
+                    if (remaining.Contains(n) && n != i) { adjacency[i].Add(n); adjacency[n].Add(i); }
+
+            var visited = new HashSet<int>();
+            var queue = new Queue<int>();
+            foreach (int start in remaining)
+            {
+                if (!visited.Add(start)) continue;
+                var component = new List<int>();
+                queue.Enqueue(start);
+                while (queue.Count > 0)
+                {
+                    int u = queue.Dequeue();
+                    component.Add(u);
+                    foreach (int v in adjacency[u])
+                        if (visited.Add(v)) queue.Enqueue(v);
+                }
+                parts.Add(BuildPart(component, volumes, centers, worldToSolid));
+            }
+
             Dispose();
             return pieces;
+        }
+
+        // セルの頂点の平均(BuildMesh の中心と同じ)と外枠の大きさ
+        static void MeasureCell(Cell cell, out Vector3 center, out Vector3 size)
+        {
+            float3 sum = float3.zero, min = new float3(float.MaxValue), max = new float3(float.MinValue);
+            int count = 0;
+            void Add(NativeList<FractureVertex> list)
+            {
+                for (int i = 0; i < list.Length; i++)
+                {
+                    float3 p = list[i].position;
+                    sum += p; min = math.min(min, p); max = math.max(max, p);
+                    count++;
+                }
+            }
+            Add(cell.surface);
+            Add(cell.caps);
+            center = count > 0 ? (Vector3)(sum / count) : Vector3.zero;
+            size = count > 0 ? (Vector3)(max - min) : Vector3.zero;
+        }
+
+        // 残るセルの塊を1つの物にする
+        //   見た目: 全セルの表面と切り口を1つのメッシュにまとめる。ただし塊の中のセル同士の切り口(外から見えない)は入れない
+        //   当たり判定: 塊はへこんだ形になり得る(穴の開いた壁など)。動く物の MeshCollider は凸しか使えないので、
+        //              セルごとの凸の当たり判定を複数持たせる(1つの Rigidbody に複数のコライダー = 複合コライダー)
+        FracturePart BuildPart(List<int> component, Dictionary<int, float> volumes, Dictionary<int, Vector3> centers, Matrix4x4 worldToSolid)
+        {
+            var members = new HashSet<int>(component);
+            var surface = new NativeList<FractureVertex>(1024, Allocator.Temp);
+            var caps = new NativeList<FractureVertex>(512, Allocator.Temp);
+            float volume = 0f;
+            foreach (int i in component)
+            {
+                var cell = cells[i];
+                volume += volumes[i];
+                surface.AddRange(cell.surface.AsArray());
+                int offset = 0;
+                foreach (var owner in cell.capOwners)
+                {
+                    if (!members.Contains(owner.x)) // 向こうが外れたセル・箱の面なら外から見える切り口
+                        caps.AddRange(cell.caps.AsArray().GetSubArray(offset, owner.y));
+                    offset += owner.y;
+                }
+            }
+            Mesh mesh = FractureMeshUtility.BuildMesh(surface, caps, worldToSolid, out Vector3 center);
+            surface.Dispose();
+            caps.Dispose();
+
+            // セルごとの凸の当たり判定(塊の中心を原点にする)。一度セル単体のメッシュを作って縮め、使い終わったら捨てる
+            var colliders = new Mesh[component.Count];
+            for (int k = 0; k < component.Count; k++)
+            {
+                var cell = cells[component[k]];
+                Mesh cellMesh = FractureMeshUtility.BuildMesh(cell.surface, cell.caps, worldToSolid, out Vector3 cellCenter);
+                colliders[k] = FractureMeshUtility.BuildInsetColliderMesh(cellMesh, cellCenter - center);
+                Object.Destroy(cellMesh);
+            }
+
+            return new FracturePart { mesh = mesh, center = center, volume = volume, colliders = colliders };
         }
 
         public void Dispose()
@@ -203,6 +357,7 @@ namespace ChaosHotel.Physics.Fracture
                 cell.surface.Dispose();
                 cell.caps.Dispose();
                 cell.neighbors.Dispose();
+                cell.capOwners.Dispose();
             }
             cells.Clear();
         }

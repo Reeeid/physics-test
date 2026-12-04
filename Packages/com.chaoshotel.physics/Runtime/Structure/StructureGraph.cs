@@ -36,6 +36,11 @@ namespace ChaosHotel.Physics.Structure
             public int lateralHops = int.MaxValue; // 起点から、横の辺を何段通ってたどり着いたか(最小値)
             public bool supportLost;               // 大きく壊れる部材が、支えを1つ以上失った
 
+            // 欠けて残った塊(元の部材を置き換えた物)用。StructureService.Replace が設定する
+            public int group;                      // 同じ部材から分かれた塊の組の番号(0 = 無し)。同じ組の塊同士は辺を張らない
+            public bool? presetBearingMode;        // 元の部材の支えの種類を引き継ぐ(折れた柱の上半分が、上の梁にぶら下がって残らないように)
+            public int presetOriginalSupports = -1; // 元の部材の、最初にあった支えの数を引き継ぐ(折れた梁の片割れが、片側だけの支えで残らないように)
+
             public bool IsAnchor => touchesGround || (member != null && member.isAnchor);
             public bool IsSupported => lateralHops <= MaxLateralHops;
             public bool ShouldFall => !IsAnchor && (!IsSupported || supportLost);
@@ -139,6 +144,8 @@ namespace ChaosHotel.Physics.Structure
             bool flatX = overlap.x <= t, flatY = overlap.y <= t, flatZ = overlap.z <= t;
             int flatCount = (flatX ? 1 : 0) + (flatY ? 1 : 0) + (flatZ ? 1 : 0);
             if (flatCount >= 2) return; // 辺や角だけで触れている
+            // 同じ部材から欠けて分かれた塊同士はつながない(外枠の箱は重なりやすいので、折れた柱の上下が支え合ってしまう)
+            if (a.group != 0 && a.group == b.group) return;
 
             var edge = new Edge { a = a, b = b, contactCenter = (Vector3.Min(min, max) + Vector3.Max(min, max)) * 0.5f };
             if (flatY)
@@ -168,10 +175,17 @@ namespace ChaosHotel.Physics.Structure
             {
                 if (n.modeDecided) continue;
                 n.modeDecided = true;
-                n.bearingMode = false;
-                foreach (var e in n.edges)
-                    if (e.bearing && e.upper == n) { n.bearingMode = true; break; }
-                n.originalSupports = CountSupports(n, false);
+                if (n.presetBearingMode.HasValue)
+                {
+                    n.bearingMode = n.presetBearingMode.Value;
+                }
+                else
+                {
+                    n.bearingMode = false;
+                    foreach (var e in n.edges)
+                        if (e.bearing && e.upper == n) { n.bearingMode = true; break; }
+                }
+                n.originalSupports = n.presetOriginalSupports >= 0 ? n.presetOriginalSupports : CountSupports(n, false);
             }
 
             // 2. 起点から支えをたどる(0-1 BFS: 下から載る辺は0段、横付けの辺は1段として最短を探す)

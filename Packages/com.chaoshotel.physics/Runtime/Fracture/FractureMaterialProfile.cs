@@ -33,6 +33,16 @@ namespace ChaosHotel.Physics.Fracture
         public float blastRadius = 0.5f;
         [Tooltip("破片を弾く速さの上限(m/s)。速すぎる破片が薄い物をすり抜けないように")]
         public float maxFragmentSpeed = 20f;
+
+        // 欠ける壊れ方: 体力が0になっても全体は砕けず、衝突点の周りだけが外れる。残りは1つ(または折れて複数)の塊として残り、また欠けられる
+        //   外れる範囲の半径 r = chipRadiusScale × V^(1/3) × √(1 + 余り ÷ 割れるエネルギー)
+        //   (新しくできる面の面積 πr² × 靭性 が受けたエネルギーに比例する、という見積もりから。弱い一撃は表面が欠け、強い一撃は穴が開く)
+        //   r が物体全体を覆うほど大きければ、今まで通り全体が砕ける。柱・梁は断面全体が外れると2つに折れる
+        [Header("欠け方")]
+        [Tooltip("体力が0になった時、衝突点の周りだけを欠けさせる(残りは塊として残る)。オフなら全体が砕ける")]
+        public bool chipping = true;
+        [Tooltip("欠ける範囲の大きさ。半径 = この値 × 体積^(1/3) × √(1 + 余り ÷ 割れるエネルギー)")]
+        public float chipRadiusScale = 0.5f;
         [Tooltip("破片の空気抵抗")]
         public float drag = 0.3f;
 
@@ -118,6 +128,7 @@ namespace ChaosHotel.Physics.Fracture
             profile.density = density;
             profile.fallbackColor = color;
             profile.transparent = transparent;
+            profile.chipping = pattern == BreakPattern.Voronoi; // ガラスは欠けない(板全体が割れる)
             return profile;
         }
 
@@ -131,6 +142,8 @@ namespace ChaosHotel.Physics.Fracture
                 kineticEfficiency = Mathf.Clamp01(kineticEfficiency),
                 blastRadius = Mathf.Max(0.001f, blastRadius),
                 maxFragmentSpeed = Mathf.Max(0f, maxFragmentSpeed),
+                chipping = chipping && pattern == BreakPattern.Voronoi,
+                chipRadiusScale = Mathf.Max(0f, chipRadiusScale),
                 drag = drag,
                 grainStretch = Mathf.Max(1f, grainStretch),
                 jitter = jitter,
@@ -150,6 +163,8 @@ namespace ChaosHotel.Physics.Fracture
         public float kineticEfficiency;
         public float blastRadius;
         public float maxFragmentSpeed;
+        public bool chipping;
+        public float chipRadiusScale;
         public float drag;
         public float grainStretch;
         public float jitter;
@@ -157,6 +172,15 @@ namespace ChaosHotel.Physics.Fracture
         public Color fallbackColor;
         public bool transparent;
         public Material interiorMaterial; // null なら外側と同じ
+    }
+
+    // 欠ける壊れ方で残った塊1個分(切り口でつながったセルをまとめたもの)。メッシュは中心を原点、軸は割れた瞬間のワールド軸
+    public struct FracturePart
+    {
+        public Mesh mesh;        // 全セルの表面 + 外から見える切り口(サブメッシュ0 = 表面、1 = 切り口)
+        public Vector3 center;
+        public float volume;
+        public Mesh[] colliders; // セルごとの凸の当たり判定(中心基準、内側に縮めてある)。複合コライダーにする
     }
 
     // 計算済みの破片1個分(メッシュはこの中心を原点にしたローカル座標。軸は割れた瞬間のワールド軸)
@@ -168,7 +192,7 @@ namespace ChaosHotel.Physics.Fracture
         public float volume;
         public int cell;          // ボロノイのセル番号(種の番号)。ボロノイ以外は -1
         public int[] neighbors;   // 切り口を共有している(材料がつながっている)隣のセルの番号。ボロノイ以外は null
-                                  // 今は使っていない。穴が開く・欠ける壊れ方で「残る塊」をまとめるのに使う予定
+                                  // 欠ける壊れ方で、残るセルを塊にまとめるのに使う(VoronoiFractureTask.Complete)
 
         public FracturePiece(Mesh mesh, Vector3 center, float volume)
         {

@@ -62,9 +62,22 @@ namespace ChaosHotel.Physics.Structure
             body.isKinematic = true; // 支えを失うまでは動かない
         }
 
+        internal StructureService Service => service ?? ChaosPhysicsServices.Structure;
+
+        // 欠けて残った塊として、元の部材の代わりにすぐグラフへ入れる(Start を待つと、その間に上の部材が支えを失ったと判定される)
+        // 当たり判定の外形は追加した直後だとまだ正しくないことがあるので、見た目の外形を使う
+        internal void PrepareAsReplacement(StructureService structureService)
+        {
+            service = structureService;
+            restPosition = transform.position;
+            var r = GetComponent<Renderer>();
+            WorldBounds = r != null ? r.bounds : ComputeBounds(gameObject);
+        }
+
         void Start()
         {
             restPosition = transform.position;
+            if (node != null) return; // 欠けて残った塊は PrepareAsReplacement で登録済み
             WorldBounds = ComputeBounds(gameObject);
 
             // [Inject] で渡されていない時(実行中に Instantiate した物、起動時に非アクティブだった物など)は、共有の参照から拾う

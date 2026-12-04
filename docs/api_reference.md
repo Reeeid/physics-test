@@ -81,7 +81,7 @@
 - [Inspector]
   - `fragmentMaterial`(Wood / Glass / Stone)、`profile`(null なら素材の既定値)
   - `fragmentCount`(6。一番強く割れた時の数)、`maxSplitDepth`(2)、`minSplitSize`(0.5)、`minFragmentVolume`(0.001)
-  - `autoHealth`(true)、`strengthMultiplier`(1)
+  - `autoHealth`(true)、`strengthMultiplier`(1)、`allowChipping`(true)
   - `isFragment`(ガラスの破片用。割れると消えるだけ)
   - `splitDepth`(非表示)
 - プロパティ: `IsBroken`、`Profile`、`Health`、`BreakEnergy`(割れるのに必要なエネルギー = 最大体力)
@@ -108,11 +108,15 @@
 - `static GetDefault(Breakable.FragmentMaterial)`: コード内で作る既定値(木 / 石 / ガラス)。Play の開始時に作り直す
 - `ToSettings()` → `FractureSettings`(1回の破壊で使う値のコピー)
 
+### struct FracturePart
+欠けて残った塊1個。`mesh`(表面 + 外から見える切り口。中心が原点)、`center`、`volume`、`colliders`(セルごとの凸の当たり判定。中心基準・内側に縮めてある)。
+
 ### struct FracturePiece
 計算済みの破片1個。`mesh`(中心を原点にしたローカル座標。ボロノイはサブメッシュ0 = 表面、1 = 切り口)、`center`(ワールド)、`volume`、`cell`(ボロノイのセル番号。他は -1)、`neighbors`(切り口を共有する隣のセル。他は null)。
 
 ### VoronoiFracture(static)
 - `GenerateSeeds(Vector3 impact, Bounds, int count)`: 衝突点の周りに偏らせた種
+- `GenerateChipSeeds(Vector3 impact, Bounds, int count, float chipRadius)`: 欠ける範囲(半径 1.5 × chipRadius の球)の中に一様に置いた種
 - `GetGrainAxis(Transform, Mesh)`: 一番長い辺の向き(木目)
 - `BuildCellPlanes(seeds, cellIndex, bounds, grainAxis, grainStretch, List<float4> planes, List<int> owners)`: セルを作る平面(外形6面 + 垂直二等分面。木目方向に伸ばす変換込み)。`owners` はその平面がどの種との二等分面か(外形は -1)
 
@@ -121,10 +125,12 @@
 - `Schedule(worldVertices, triangleIndices, seeds, bounds, grainAxis, grainStretch)`
 - `IsCompleted`
 - `Complete(totalVolume, minFragmentVolume, Matrix4x4 worldToSolid)` → `List<FracturePiece>`(小さすぎる破片のメッシュはここで破棄する。`worldToSolid` は立体テクスチャの座標の基準)
+- `Complete(totalVolume, minFragmentVolume, worldToSolid, ChipRequest? chip, out List<FracturePart> parts)`: 欠ける壊れ方。`chip.radius` 以内のセルだけを破片にし、残りをつながった塊ごとに `parts` に返す
+- `struct ChipRequest { impactPoint, radius }`
 - `Dispose()`: ネイティブメモリを解放する(途中で物体が消えた時も)
 
 ### FractureCellJob : IJob  `[BurstCompile]` / struct FractureVertex
-1セルの切り出し。入力は `triangles` / `cellPlanes` / `planeOwners` / `meshCenter` / `meshExtent`、出力は `outVertices`(表面)/ `outCapVertices`(切り口)/ `outNeighbors`(隣のセル)。三角形は3頂点で1つ。`FractureVertex` は position / normal / uv / edge(縁からの近さ)。
+1セルの切り出し。入力は `triangles` / `cellPlanes` / `planeOwners` / `meshCenter` / `meshExtent`、出力は `outVertices`(表面)/ `outCapVertices`(切り口)/ `outNeighbors`(隣のセル)/ `outCapOwners`(切り口1枚ごとの (向こうのセル, 頂点数))。三角形は3頂点で1つ。`FractureVertex` は position / normal / uv / edge(縁からの近さ)。
 
 ### GlassFracture(static)
 `Build(Vector3 impact, Bounds, int siteCount)` → `List<FracturePiece>`
@@ -153,7 +159,7 @@
 
 ### FragmentResources : MonoBehaviour / class SharedMaterial
 破片が消える時に、メッシュ2つを破棄し、マテリアルの参照を返す。
-- `FragmentResources.Init(visual, collider, SharedMaterial)`
+- `FragmentResources.Init(visual, collider, SharedMaterial)` / `Init(visual, Mesh[] colliders, SharedMaterial)`(欠けて残った塊は当たり判定が複数)
 - `FragmentResources.TrackAsDebris(FractureService)`
 - `SharedMaterial`: `Material`、`Retain()`、`Release()`(参照が0になったら Destroy)
 
@@ -167,6 +173,8 @@
 - プロパティ: `WorldBounds`、`IsDetached`、`IsFalling`(きしみ中)
 - `[Inject] Construct(StructureService)`。渡されていなければ Start で `ChaosPhysicsServices.Structure` から拾う(それでも無ければ警告)
 - `Detach()`: 構造から外して物理で落とす(Grabber が掴んだ時にも呼ぶ)
+- `internal PrepareAsReplacement(StructureService)`: 欠けて残った塊として、Start を待たずに登録できる状態にする(外形は見た目から)
+- `internal Service`: 使っている StructureService
 - `static ComputeBounds(GameObject)`: トリガー以外のコライダー全体の AABB
 - Awake で Rigidbody を Kinematic にする(無ければ 密度 × 体積 の質量で追加する)
 
@@ -176,6 +184,7 @@
 - `Node`
   - member / bounds / touchesGround / collapseOnAnyLoss / edges
   - bearingMode / originalSupports / lateralHops / supportLost
+  - group / presetBearingMode / presetOriginalSupports(欠けて残った塊が元の部材から引き継ぐ値。同じ group 同士は辺を張らない)
   - `IsAnchor` / `IsSupported` / `ShouldFall`
 - `Edge`: a / b / bearing / upper / contactCenter / `Other(node)`
 - `Add(member, bounds)`、`Remove(node)`、`Clear()`、`Solve()`
@@ -184,6 +193,7 @@
 ### StructureService  [Service]
 - `static DebugLog`(false。true で落ちた理由を Console に出す。Play の開始時に false に戻す)
 - `Nodes`、`Register(StructuralMember)`、`Unregister(StructuralMember)`
+- `Replace(StructuralMember original, IReadOnlyList<StructuralMember> parts)`: 欠けて残った塊で元の部材を置き換える(支えの種類・最初の支えの数を引き継ぐ)
 
 ### StructureGizmos(static)
 `NodeColor(node)`、`DrawNode(node, falling)`、色の定数(Anchor / Supported / SupportedLarge / Hanging / Unsupported / BearingLine / LateralLine)

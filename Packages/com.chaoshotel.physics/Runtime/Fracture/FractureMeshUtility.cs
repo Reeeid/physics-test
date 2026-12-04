@@ -126,7 +126,10 @@ namespace ChaosHotel.Physics.Fracture
         // ぴったり噛み合った破片同士が、接触判定の余白の分だけ生成時に押し合って震えないようにするため
         // 各頂点を法線の逆向きに動かすだけで、凸包にした時に全体がほぼ均等に内側へ縮む
         // (visualMesh.triangles は全サブメッシュの三角形をまとめて返すので、表面と切り口の両方が入る)
-        public static Mesh BuildInsetColliderMesh(Mesh visualMesh)
+        public static Mesh BuildInsetColliderMesh(Mesh visualMesh) => BuildInsetColliderMesh(visualMesh, Vector3.zero);
+
+        // offset: 縮めた後に全頂点をずらす量(複合コライダーで、セルの当たり判定を塊の中心基準に置き直す時に使う)
+        public static Mesh BuildInsetColliderMesh(Mesh visualMesh, Vector3 offset)
         {
             const float maxInset = 0.002f; // 2mm
             Vector3 size = visualMesh.bounds.size;
@@ -135,7 +138,7 @@ namespace ChaosHotel.Physics.Fracture
             var vertices = visualMesh.vertices;
             var normals = visualMesh.normals;
             for (int i = 0; i < vertices.Length; i++)
-                vertices[i] -= normals[i] * inset;
+                vertices[i] += offset - normals[i] * inset;
 
             var colliderMesh = new Mesh();
             if (vertices.Length > 65535) colliderMesh.indexFormat = UnityEngine.Rendering.IndexFormat.UInt32;

@@ -5,12 +5,15 @@ using Unity.Jobs;
 using UnityEngine;
 using VContainer;
 using ChaosHotel.Physics.Damage;
+using ChaosHotel.Physics.Grab;
+using ChaosHotel.Physics.Structure;
 
 namespace ChaosHotel.Physics.Fracture
 {
     // 体力(Health)が0になったら破片に分解する。体力を減らすのは ImpactDamage(衝突で吸収したエネルギー)など
     // 体力の単位はエネルギー(J)で、満タンの値は「割れるのに必要なエネルギー」= 素材の靭性 × 体積^(2/3)(autoHealth)。
     // 体力を0にした一撃の余り(DamageInfo.overkill)が大きいほど細かく割れ、その一部が破片の運動エネルギーになる
+    // 素材の chipping が有効なら、全体は砕けずに衝突点の周りだけが欠ける(穴が開く・柱や梁が折れる)。残りは塊として残り、また欠けられる
     // 破片は全てGrabbable。一定以上の大きさの破片は、maxSplitDepth回まではさらに割れる(それ以上は割れない=破片だらけ防止)
     //
     // このクラスは「いつ割れるか」と「元の物体と破片の入れ替え」だけを担当する。割れ方の計算は Fracture フォルダの各クラス:
@@ -42,6 +45,9 @@ namespace ChaosHotel.Physics.Fracture
         public bool autoHealth = true;
         [Tooltip("この物だけ丈夫さを変える倍率(素材のプロファイルを分けずに、柱だけ固くする等)")]
         public float strengthMultiplier = 1f;
+
+        [Tooltip("素材の chipping が有効な時に、この物も欠ける壊れ方をするか(オフなら全体が砕ける)")]
+        public bool allowChipping = true;
 
         [Header("分割")]
         public int maxSplitDepth = 2;      // 元の物体から数えて最大何回まで割れるか
@@ -94,6 +100,7 @@ namespace ChaosHotel.Physics.Fracture
         VoronoiFractureTask pendingTask;   // 1. 計算中のジョブ
         List<FracturePiece> pendingPieces; // 2. 作り終えた破片のメッシュ(入れ替えまで誰も持っていない)
         Mesh[] pendingColliders;           // 2. 当たり判定用のメッシュ(cook 中)
+        List<FracturePart> pendingParts;   // 2. 欠ける壊れ方で残った塊(当たり判定は pendingColliders と一緒に cook する)
         JobHandle bakeHandle;
         NativeArray<EntityId> bakeIds;
 
@@ -154,6 +161,12 @@ namespace ChaosHotel.Physics.Fracture
                     foreach (var piece in pendingPieces) Destroy(piece.mesh);
                 if (pendingColliders != null)
                     foreach (var mesh in pendingColliders) Destroy(mesh);
+                if (pendingParts != null)
+                    foreach (var part in pendingParts)
+                    {
+                        Destroy(part.mesh);
+                        foreach (var mesh in part.colliders) Destroy(mesh);
+                    }
             }
             if (health != null) health.Died -= OnHealthDepleted;
         }
@@ -239,6 +252,7 @@ namespace ChaosHotel.Physics.Fracture
                 rotationAtBreak = transform.rotation,
                 volumeAtBreak = volume,
                 excessEnergy = Mathf.Max(0f, pendingExcess),
+                chipRadius = ChipRadius(settings, bounds),
                 worldToSolid = solidFrame * transform.worldToLocalMatrix,
             };
 
@@ -260,7 +274,10 @@ namespace ChaosHotel.Physics.Fracture
             else
             {
                 // ボロノイで割る。重いので計算はワーカースレッドで複数フレームかけ、計算中も元の物体は普通に動き続ける(空中で止まらない)
-                var seeds = VoronoiFracture.GenerateSeeds(impactPoint, bounds, count);
+                // 欠ける時は、外れる範囲の周りに種を集める(穴の縁が細かくなるよう、最低8個)
+                var seeds = context.chipRadius > 0f
+                    ? VoronoiFracture.GenerateChipSeeds(impactPoint, bounds, Mathf.Max(count, 8), context.chipRadius)
+                    : VoronoiFracture.GenerateSeeds(impactPoint, bounds, count);
                 pendingTask = new VoronoiFractureTask();
                 pendingTask.Schedule(
                     FractureMeshUtility.GetWorldVertices(transform, sourceMesh), sourceMesh.triangles, seeds, bounds,
@@ -271,6 +288,20 @@ namespace ChaosHotel.Physics.Fracture
             // 以降の段階を進めてもらう。サービスが無いシーンでは、自分のコルーチンで毎フレーム進める
             if (fractureService != null) fractureService.TrackInFlight(this);
             else StartCoroutine(StepUntilFinished());
+        }
+
+        // 欠ける範囲の半径。0 なら欠けずに全体が砕ける
+        //   r = chipRadiusScale × V^(1/3) × √(1 + x)   x = 余り ÷ 割れるのに必要なエネルギー
+        // 新しくできる面の面積(πr²)× 靭性 が、受けたエネルギー(割れるエネルギー + 余り)に比例する、という見積もり。
+        // 割れるエネルギー自体が 靭性 × V^(2/3) なので、両辺を比べると r ∝ V^(1/3) × √(1 + x) になる
+        // r が外形の対角線の半分以上(物体をほぼ覆う)なら欠けるのではなく全体が砕ける。余りが不明(ForceBreak)の時も砕ける
+        float ChipRadius(FractureSettings settings, Bounds bounds)
+        {
+            if (!settings.chipping || !allowChipping || pendingExcess < 0f) return 0f;
+            float breakEnergy = BreakEnergy;
+            float x = breakEnergy > 0f ? pendingExcess / breakEnergy : 1000f;
+            float r = settings.chipRadiusScale * Mathf.Pow(MeasureVolume(), 1f / 3f) * Mathf.Sqrt(1f + Mathf.Min(x, 1000f));
+            return r < bounds.extents.magnitude ? r : 0f;
         }
 
         // 破片の数を、割れるのに使い切れずに余ったエネルギーで決める(強く当たるほど細かく割れる)
@@ -297,9 +328,12 @@ namespace ChaosHotel.Physics.Fracture
             {
                 case Stage.Computing:
                     if (!pendingTask.IsCompleted) return StepResult.Waiting;
-                    var pieces = pendingTask.Complete(context.volumeAtBreak, minFragmentVolume, context.worldToSolid);
+                    VoronoiFractureTask.ChipRequest? chip = null;
+                    if (context.chipRadius > 0f)
+                        chip = new VoronoiFractureTask.ChipRequest { impactPoint = context.impactPoint, radius = context.chipRadius };
+                    var pieces = pendingTask.Complete(context.volumeAtBreak, minFragmentVolume, context.worldToSolid, chip, out var parts);
                     pendingTask = null;
-                    StartBaking(pieces);
+                    StartBaking(pieces, parts);
                     return StepResult.Progressed;
 
                 case Stage.Baking:
@@ -309,8 +343,10 @@ namespace ChaosHotel.Physics.Fracture
 
                     // 全部そろってから、元の物体と破片を同じフレームで一斉に入れ替える
                     SpawnPieces(pendingPieces, pendingColliders, context);
+                    if (pendingParts != null && pendingParts.Count > 0) SpawnParts(pendingParts, context);
                     pendingPieces = null; // 破片に渡したので、OnDestroy で破棄しないように
                     pendingColliders = null;
+                    pendingParts = null;
                     stage = Stage.None;
                     Destroy(gameObject);
                     return StepResult.Finished;
@@ -321,13 +357,19 @@ namespace ChaosHotel.Physics.Fracture
         }
 
         // 当たり判定用のメッシュを作って、cook をジョブで始める(入れ替えのフレームで重い計算をしないように)
-        void StartBaking(List<FracturePiece> pieces)
+        void StartBaking(List<FracturePiece> pieces, List<FracturePart> parts = null)
         {
             pendingPieces = pieces;
+            pendingParts = parts;
             pendingColliders = new Mesh[pieces.Count];
             for (int i = 0; i < pieces.Count; i++)
                 pendingColliders[i] = FractureMeshUtility.BuildInsetColliderMesh(pieces[i].mesh);
-            bakeHandle = ColliderBaker.Schedule(pendingColliders, out bakeIds);
+
+            // 残った塊の当たり判定(セルごとの凸)も、破片と一緒に cook する
+            var toBake = new List<Mesh>(pendingColliders);
+            if (parts != null)
+                foreach (var part in parts) toBake.AddRange(part.colliders);
+            bakeHandle = ColliderBaker.Schedule(toBake, out bakeIds);
             stage = Stage.Baking;
         }
 
@@ -357,6 +399,7 @@ namespace ChaosHotel.Physics.Fracture
             public Quaternion rotationAtBreak;
             public float volumeAtBreak;     // 子の分割数を体積比で決めるのに使う
             public float excessEnergy;      // 割れるのに使い切れずに余ったエネルギー(J)。一部が破片の運動エネルギーになる
+            public float chipRadius;        // 欠ける範囲の半径。0 なら全体が砕ける
             public Matrix4x4 worldToSolid;  // 割れた瞬間のワールド座標 → 元の物体の座標(立体テクスチャ用)
         }
 
@@ -413,6 +456,117 @@ namespace ChaosHotel.Physics.Fracture
             }
 
             material.Release();
+        }
+
+        // 欠ける壊れ方で残った塊を生成する(元の物体の代わりとして、同じ名前・レイヤーで残る)
+        //   ・建物の部材(StructuralMember)だった → 塊も部材にして、構造グラフで元の部材と置き換える。立つか落ちるかはグラフが決める
+        //     (穴の開いた壁はそのまま立ち、折れた柱の上半分や、片側だけに載った梁の片割れは落ちる)
+        //   ・動いていた物 → 塊も全部動く(元の速度を引き継ぐ)
+        //   ・動かない物(Rigidbody 無し・Kinematic) → 一番下の塊だけがその場に残り、他は落ちる(支えの情報が無いので、下にある物が立っていた所とみなす)
+        // 塊は同じ物の続きなので、分割回数(splitDepth)は増やさない。一番長い辺が minSplitSize 未満になったら、もう欠けない
+        void SpawnParts(List<FracturePart> parts, BreakContext context)
+        {
+            Quaternion deltaRotation = transform.rotation * Quaternion.Inverse(context.rotationAtBreak);
+            Vector3 MoveToNow(Vector3 p) => transform.position + deltaRotation * (p - context.positionAtBreak);
+
+            var rb = GetComponent<Rigidbody>();
+            var member = GetComponent<StructuralMember>();
+            bool structural = member != null && !member.IsDetached && member.Service != null;
+            bool moving = rb != null && !rb.isKinematic && !structural;
+
+            // 動かない物の中で、その場に残す塊(一番下にある物)
+            int anchoredIndex = -1;
+            if (!moving && !structural)
+            {
+                float lowest = float.MaxValue;
+                for (int i = 0; i < parts.Count; i++)
+                {
+                    float bottom = parts[i].center.y - parts[i].mesh.bounds.extents.y;
+                    if (bottom < lowest) { lowest = bottom; anchoredIndex = i; }
+                }
+            }
+
+            var material = FragmentFactory.CreateMaterial(context.settings, context.baseMaterial);
+            material.Retain();
+            var newMembers = new List<StructuralMember>();
+            var outer = material.Material;
+            var interior = context.settings.interiorMaterial != null ? context.settings.interiorMaterial : outer;
+
+            for (int i = 0; i < parts.Count; i++)
+            {
+                var part = parts[i];
+                Vector3 centerNow = MoveToNow(part.center);
+                var go = new GameObject(name);
+                go.layer = gameObject.layer;
+                go.tag = gameObject.tag;
+                go.transform.SetParent(transform.parent, true);
+                go.transform.SetPositionAndRotation(centerNow, deltaRotation);
+
+                go.AddComponent<MeshFilter>().sharedMesh = part.mesh;
+                go.AddComponent<MeshRenderer>().sharedMaterials = new[] { outer, interior };
+                foreach (var colliderMesh in part.colliders)
+                {
+                    var c = go.AddComponent<MeshCollider>();
+                    c.convex = true; // 動く Rigidbody で使えるよう凸。へこんだ形はセルごとの凸を複数並べて表す
+                    c.cookingOptions = ColliderBaker.Options;
+                    c.sharedMesh = colliderMesh;
+                }
+                go.AddComponent<FragmentResources>().Init(part.mesh, part.colliders, material);
+
+                bool anchored = i == anchoredIndex;
+                if (structural || moving || !anchored || rb != null)
+                {
+                    var body = go.AddComponent<Rigidbody>();
+                    body.mass = FragmentFactory.FragmentMass(context.settings.density, part.volume);
+                    if (rb != null) { body.linearDamping = rb.linearDamping; body.angularDamping = rb.angularDamping; }
+                    body.isKinematic = structural || anchored; // 部材は StructuralMember が支えを失うまで止めておく
+                    if (moving)
+                    {
+                        body.linearVelocity = rb.GetPointVelocity(centerNow);
+                        body.angularVelocity = rb.angularVelocity;
+                    }
+                }
+                if (!structural && !anchored) go.AddComponent<Grabbable>(); // 落ちる塊は拾える
+
+                if (structural)
+                {
+                    var newMember = go.AddComponent<StructuralMember>();
+                    newMember.isAnchor = member.isAnchor;
+                    newMember.pullable = member.pullable;
+                    newMember.collapse = member.collapse;
+                    newMember.showGizmo = member.showGizmo;
+                    newMember.PrepareAsReplacement(member.Service);
+                    newMembers.Add(newMember);
+                }
+
+                // まだ大きい塊は、また欠けられる(同じ物の続きなので分割回数は増やさない)
+                Vector3 size = part.mesh.bounds.size;
+                if (Mathf.Max(size.x, Mathf.Max(size.y, size.z)) >= minSplitSize)
+                {
+                    var child = go.AddComponent<Breakable>();
+                    child.fragmentMaterial = fragmentMaterial;
+                    child.profile = profile;
+                    child.fragmentCount = fragmentCount;
+                    child.maxSplitDepth = maxSplitDepth;
+                    child.minSplitSize = minSplitSize;
+                    child.splitDepth = splitDepth;
+                    child.minFragmentVolume = minFragmentVolume;
+                    child.allowChipping = allowChipping;
+                    child.hasSolidFrame = true;
+                    child.localToSolid = context.worldToSolid * Matrix4x4.Translate(part.center);
+                    // 欠けた直後に、飛び出す破片が当たってすぐまた欠けないよう、少しだけ衝撃を無視する
+                    CopyDamageSettingsTo(child, 0.3f, part.volume);
+                }
+                else if (!structural && !anchored)
+                {
+                    go.GetComponent<FragmentResources>().TrackAsDebris(fractureService); // 小さくなった塊は破片と同じ扱い
+                }
+            }
+
+            material.Release();
+
+            // 構造グラフで、元の部材を残った塊に置き換える(同じフレームで。間に「支えを失った」判定が挟まらないように)
+            if (structural) member.Service.Replace(member, newMembers);
         }
 
         // 破片がさらに割れるかどうかを決めて、割れるならBreakableを付ける

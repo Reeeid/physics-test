@@ -19,7 +19,7 @@ Packages/com.chaoshotel.physics/   友人に渡せる UPM の埋め込みパッ�
   Runtime/     asmdef ChaosHotel.Physics
     ChaosPhysicsContainerBuilderExtensions.cs  builder.RegisterChaosPhysics()(サービスの登録とシーンへの注入)
     ChaosPhysicsServices.cs                    サービスの static な参照(実行中に生まれた物が拾う)
-    Fracture/  破壊(Breakable, FractureService, ボロノイ + Burst ジョブ, ガラス, 破片の生成と破棄, FractureShaders)  名前空間 ChaosHotel.Physics.Fracture
+    Fracture/  破壊(Breakable, FractureService, ボロノイ + Burst ジョブ, 欠ける・穴・折れる, ガラス, 破片の生成と破棄, FractureShaders)  名前空間 ChaosHotel.Physics.Fracture
     Health/    体力(Health, ImpactDamage, HealthService)                                                          名前空間 ChaosHotel.Physics.Damage
     Structure/ 建物の構造(StructuralMember, StructureGraph, StructureService)                                      名前空間 ChaosHotel.Physics.Structure
     Grab/      掴む(Grabber, GrabberMouseInput, Grabbable)                                                         名前空間 ChaosHotel.Physics.Grab
