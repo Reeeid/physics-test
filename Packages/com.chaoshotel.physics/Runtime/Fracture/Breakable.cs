@@ -87,6 +87,11 @@ namespace ChaosHotel.Physics.Fracture
         internal bool hasSolidFrame;
         internal Matrix4x4 localToSolid = Matrix4x4.identity;
 
+        // 破片・欠けて残った塊の形を、凸の塊の集まりとして覚えたもの(親が設定する。座標はこの物のローカル)
+        // あれば割る時にメッシュ全体ではなく凸の塊を1個ずつ切る(へこんだ形・穴の開いた形でも切り口と当たり判定が正しくなる)
+        internal ConvexCell[] convexCells;
+        internal float knownVolume; // 親が計算した正確な体積(0 なら外枠の箱から見積もる)
+
         bool broken;
         float pendingExcess = -1f;   // 割れる時に余ったエネルギー(J)。負なら不明(ForceBreak など)で、最大の数に割る
         Vector3 pendingLocalImpact;  // 破壊の順番待ちの間に物体が動いても衝突点がずれないよう、ローカル座標で覚えておく
@@ -99,7 +104,7 @@ namespace ChaosHotel.Physics.Fracture
         BreakContext context;
         VoronoiFractureTask pendingTask;   // 1. 計算中のジョブ
         List<FracturePiece> pendingPieces; // 2. 作り終えた破片のメッシュ(入れ替えまで誰も持っていない)
-        Mesh[] pendingColliders;           // 2. 当たり判定用のメッシュ(cook 中)
+        List<Mesh[]> pendingColliders;     // 2. 破片ごとの当たり判定用のメッシュ(cook 中。凸の塊ごとに1つ)
         List<FracturePart> pendingParts;   // 2. 欠ける壊れ方で残った塊(当たり判定は pendingColliders と一緒に cook する)
         JobHandle bakeHandle;
         NativeArray<EntityId> bakeIds;
@@ -120,6 +125,7 @@ namespace ChaosHotel.Physics.Fracture
         // 体積の目安 = メッシュの外枠の箱 × 拡大率(箱や板ならぴったり。丸い物は少し大きめに出る)
         float MeasureVolume()
         {
+            if (knownVolume > 0f) return knownVolume;
             var meshFilter = GetComponent<MeshFilter>();
             Vector3 size;
             if (meshFilter != null && meshFilter.sharedMesh != null)
@@ -160,7 +166,8 @@ namespace ChaosHotel.Physics.Fracture
                 if (pendingPieces != null)
                     foreach (var piece in pendingPieces) Destroy(piece.mesh);
                 if (pendingColliders != null)
-                    foreach (var mesh in pendingColliders) Destroy(mesh);
+                    foreach (var meshes in pendingColliders)
+                        foreach (var mesh in meshes) Destroy(mesh);
                 if (pendingParts != null)
                     foreach (var part in pendingParts)
                     {
@@ -233,7 +240,7 @@ namespace ChaosHotel.Physics.Fracture
             Material baseMaterial = baseRenderer != null ? baseRenderer.sharedMaterial : null;
             // 中心はピボットではなく見た目の中心
             Bounds bounds = baseRenderer != null ? baseRenderer.bounds : new Bounds(transform.position, Vector3.one * 0.5f);
-            float volume = bounds.size.x * bounds.size.y * bounds.size.z;
+            float volume = knownVolume > 0f ? knownVolume : bounds.size.x * bounds.size.y * bounds.size.z;
 
             var settings = Profile.ToSettings();
             settings.density = GetEffectiveDensity(volume, settings.density);
@@ -279,15 +286,37 @@ namespace ChaosHotel.Physics.Fracture
                     ? VoronoiFracture.GenerateChipSeeds(impactPoint, bounds, Mathf.Max(count, 8), context.chipRadius)
                     : VoronoiFracture.GenerateSeeds(impactPoint, bounds, count);
                 pendingTask = new VoronoiFractureTask();
-                pendingTask.Schedule(
-                    FractureMeshUtility.GetWorldVertices(transform, sourceMesh), sourceMesh.triangles, seeds, bounds,
-                    VoronoiFracture.GetGrainAxis(transform, sourceMesh), settings.grainStretch);
+                Vector3 grain = VoronoiFracture.GetGrainAxis(transform, sourceMesh);
+                if (convexCells != null && convexCells.Length > 0)
+                    pendingTask.Schedule(ConvexCellsToWorld(), seeds, bounds, grain, settings.grainStretch); // 凸の塊を1個ずつ切る
+                else
+                    pendingTask.Schedule(FractureMeshUtility.GetWorldVertices(transform, sourceMesh), sourceMesh.triangles, seeds, bounds,
+                        grain, settings.grainStretch);
                 stage = Stage.Computing;
             }
 
             // 以降の段階を進めてもらう。サービスが無いシーンでは、自分のコルーチンで毎フレーム進める
             if (fractureService != null) fractureService.TrackInFlight(this);
             else StartCoroutine(StepUntilFinished());
+        }
+
+        // 覚えている凸の塊を、今の姿勢のワールド座標の三角形にする(ジョブの入力。所有権はタスクに渡す)
+        List<NativeArray<FractureVertex>> ConvexCellsToWorld()
+        {
+            var result = new List<NativeArray<FractureVertex>>(convexCells.Length);
+            foreach (var cell in convexCells)
+            {
+                var array = new NativeArray<FractureVertex>(cell.triangles.Length, Allocator.Persistent);
+                for (int i = 0; i < cell.triangles.Length; i++)
+                {
+                    var v = cell.triangles[i];
+                    v.position = transform.TransformPoint(v.position);
+                    v.normal = transform.TransformDirection(v.normal); // 破片は拡大縮小しないので回転だけ
+                    array[i] = v;
+                }
+                result.Add(array);
+            }
+            return result;
         }
 
         // 欠ける範囲の半径。0 なら欠けずに全体が砕ける
@@ -361,12 +390,17 @@ namespace ChaosHotel.Physics.Fracture
         {
             pendingPieces = pieces;
             pendingParts = parts;
-            pendingColliders = new Mesh[pieces.Count];
-            for (int i = 0; i < pieces.Count; i++)
-                pendingColliders[i] = FractureMeshUtility.BuildInsetColliderMesh(pieces[i].mesh);
+            pendingColliders = new List<Mesh[]>(pieces.Count);
+            var toBake = new List<Mesh>();
+            foreach (var piece in pieces)
+            {
+                // ボロノイの破片は凸の塊ごとの当たり判定を作ってある。ガラス・予備の塊は見た目のメッシュから1つ作る
+                var meshes = piece.colliders ?? new[] { FractureMeshUtility.BuildInsetColliderMesh(piece.mesh) };
+                pendingColliders.Add(meshes);
+                toBake.AddRange(meshes);
+            }
 
-            // 残った塊の当たり判定(セルごとの凸)も、破片と一緒に cook する
-            var toBake = new List<Mesh>(pendingColliders);
+            // 残った塊の当たり判定(凸の塊ごと)も、破片と一緒に cook する
             if (parts != null)
                 foreach (var part in parts) toBake.AddRange(part.colliders);
             bakeHandle = ColliderBaker.Schedule(toBake, out bakeIds);
@@ -405,7 +439,7 @@ namespace ChaosHotel.Physics.Fracture
 
         // 計算済みの破片を生成して、元の物体と入れ替える
         // 計算は割れた瞬間の姿勢で行っているので、その後に移動・回転した分を破片に反映する(同じフレームなら変化なし)
-        void SpawnPieces(List<FracturePiece> pieces, Mesh[] colliders, BreakContext context)
+        void SpawnPieces(List<FracturePiece> pieces, List<Mesh[]> colliders, BreakContext context)
         {
             Quaternion deltaRotation = transform.rotation * Quaternion.Inverse(context.rotationAtBreak);
             Vector3 MoveToNow(Vector3 p) => transform.position + deltaRotation * (p - context.positionAtBreak);
@@ -441,7 +475,7 @@ namespace ChaosHotel.Physics.Fracture
                     material = material,
                     interiorMaterial = context.settings.interiorMaterial,
                     mesh = piece.mesh,
-                    colliderMesh = colliders[i],
+                    colliderMeshes = colliders[i],
                     position = centerNow,
                     rotation = deltaRotation,
                     volume = piece.volume,
@@ -554,6 +588,8 @@ namespace ChaosHotel.Physics.Fracture
                     child.allowChipping = allowChipping;
                     child.hasSolidFrame = true;
                     child.localToSolid = context.worldToSolid * Matrix4x4.Translate(part.center);
+                    child.convexCells = part.convexCells;
+                    child.knownVolume = part.volume;
                     // 欠けた直後に、飛び出す破片が当たってすぐまた欠けないよう、少しだけ衝撃を無視する
                     CopyDamageSettingsTo(child, 0.3f, part.volume);
                 }
@@ -595,7 +631,7 @@ namespace ChaosHotel.Physics.Fracture
             child.profile = profile;
             // 分割数は体積比で決める。大きい塊ほど細かく、小さめの塊は少なく割れる
             // (√をとるのは、体積比そのままだと大半の破片が最低値の2に張り付いてしまうため)
-            float volumeRatio = context.volumeAtBreak > 0f ? Mathf.Clamp01(size.x * size.y * size.z / context.volumeAtBreak) : 0.5f;
+            float volumeRatio = context.volumeAtBreak > 0f ? Mathf.Clamp01(piece.volume / context.volumeAtBreak) : 0.5f;
             child.fragmentCount = Mathf.Clamp(Mathf.RoundToInt(fragmentCount * Mathf.Sqrt(volumeRatio)), 2, fragmentCount);
             child.maxSplitDepth = maxSplitDepth;
             child.minSplitSize = minSplitSize;
@@ -605,6 +641,8 @@ namespace ChaosHotel.Physics.Fracture
             // 破片のローカル座標 → 割れた瞬間のワールド座標(中心を足す)→ 元の物体の座標
             child.hasSolidFrame = true;
             child.localToSolid = context.worldToSolid * Matrix4x4.Translate(piece.center);
+            child.convexCells = piece.convexCells; // へこんだ破片でも、次に割る時に凸の塊ごとに切れるように
+            child.knownVolume = piece.volume;
             // 大きい破片は落ちて地面に当たった時に砕けてほしいので、生成直後の無視時間は短くする
             // (長いと、すぐ着地した破片が割れずに転がるだけになる)
             CopyDamageSettingsTo(child, 0.15f, piece.volume);

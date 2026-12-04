@@ -73,8 +73,22 @@ namespace ChaosHotel.Physics.Fracture
             float3 sum = float3.zero;
             for (int i = 0; i < surfaceCount; i++) sum += surface[i].position;
             for (int i = 0; i < capCount; i++) sum += caps[i].position;
-            Vector3 c = count > 0 ? (Vector3)(sum / count) : Vector3.zero;
-            center = c; // out 引数はローカル関数の中から使えないので、コピーを使う
+            center = count > 0 ? (Vector3)(sum / count) : Vector3.zero;
+
+            var s = new List<FractureVertex>(surfaceCount);
+            for (int i = 0; i < surfaceCount; i++) s.Add(surface[i]);
+            var k = new List<FractureVertex>(capCount);
+            for (int i = 0; i < capCount; i++) k.Add(caps[i]);
+            return BuildMesh(s, k, center, worldToSolid);
+        }
+
+        // 中心(メッシュの原点にするワールド座標)を指定して作る版。凸の塊の集まり(ConvexBodyBuilder)は体積の重心を中心にする
+        public static Mesh BuildMesh(List<FractureVertex> surface, List<FractureVertex> caps, Vector3 center, Matrix4x4 worldToSolid)
+        {
+            int surfaceCount = surface.Count - surface.Count % 3;
+            int capCount = caps.Count - caps.Count % 3;
+            int count = surfaceCount + capCount;
+            Vector3 c = center;
 
             var vertices = new Vector3[count];
             var normals = new Vector3[count];

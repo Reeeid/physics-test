@@ -180,7 +180,8 @@ namespace ChaosHotel.Physics.Fracture
         public Mesh mesh;        // 全セルの表面 + 外から見える切り口(サブメッシュ0 = 表面、1 = 切り口)
         public Vector3 center;
         public float volume;
-        public Mesh[] colliders; // セルごとの凸の当たり判定(中心基準、内側に縮めてある)。複合コライダーにする
+        public Mesh[] colliders; // 凸の塊ごとの当たり判定(中心基準、内側に縮めてある)。複合コライダーにする
+        public ConvexCell[] convexCells; // 次に割る時のための凸の塊(→ ConvexCell)
     }
 
     // 計算済みの破片1個分(メッシュはこの中心を原点にしたローカル座標。軸は割れた瞬間のワールド軸)
@@ -193,6 +194,8 @@ namespace ChaosHotel.Physics.Fracture
         public int cell;          // ボロノイのセル番号(種の番号)。ボロノイ以外は -1
         public int[] neighbors;   // 切り口を共有している(材料がつながっている)隣のセルの番号。ボロノイ以外は null
                                   // 欠ける壊れ方で、残るセルを塊にまとめるのに使う(VoronoiFractureTask.Complete)
+        public ConvexCell[] convexCells; // ボロノイの破片の形を凸の塊の集まりとして覚えたもの(次に割る時に使う)。ボロノイ以外は null
+        public Mesh[] colliders;         // 凸の塊ごとの当たり判定(cook 前)。null なら見た目のメッシュから1つ作る(ガラス・予備の塊)
 
         public FracturePiece(Mesh mesh, Vector3 center, float volume)
         {
@@ -201,6 +204,8 @@ namespace ChaosHotel.Physics.Fracture
             this.volume = volume;
             cell = -1;
             neighbors = null;
+            convexCells = null;
+            colliders = null;
         }
     }
 }

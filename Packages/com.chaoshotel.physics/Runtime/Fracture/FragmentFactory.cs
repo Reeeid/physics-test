@@ -13,7 +13,7 @@ namespace ChaosHotel.Physics.Fracture
             public SharedMaterial material;    // CreateMaterialで作った、この破壊の全破片で共有するマテリアル(外側)
             public Material interiorMaterial;  // 切り口(サブメッシュ1)のマテリアル。null なら外側と同じ。アセットをそのまま使う(複製しない)
             public Mesh mesh;
-            public Mesh colliderMesh;          // 当たり判定用のメッシュ。ColliderBaker で下ごしらえ(cook)済みのもの
+            public Mesh[] colliderMeshes;      // 当たり判定用のメッシュ(凸の塊ごと)。ColliderBaker で下ごしらえ(cook)済みのもの
             public Vector3 position;
             public Quaternion rotation;        // 割れた瞬間から入れ替えまでに元の物体が回転した分
             public float volume;
@@ -135,13 +135,17 @@ namespace ChaosHotel.Physics.Fracture
             // 当たり判定用のメッシュはわずかに内側に縮めてあり(ぴったり噛み合った破片同士が生成時に押し合わないように)、
             // 下ごしらえ(cook)も ColliderBaker で済んでいる。convex と cookingOptions を下ごしらえと同じにしてから
             // sharedMesh を入れること(順番が逆だと、凸でない形で一度計算してから凸で計算し直す無駄が出る)
-            var meshCollider = fragment.AddComponent<MeshCollider>();
-            meshCollider.convex = true; // 動くRigidbodyで使うには凸形状が必須
-            meshCollider.cookingOptions = ColliderBaker.Options;
-            meshCollider.sharedMesh = spawn.colliderMesh;
+            // 破片がへこんだ形(穴の開いた塊を割った時など)なら、凸の塊ごとの当たり判定を複数持たせる(複合コライダー)
+            foreach (var colliderMesh in spawn.colliderMeshes)
+            {
+                var meshCollider = fragment.AddComponent<MeshCollider>();
+                meshCollider.convex = true; // 動くRigidbodyで使うには凸形状が必須
+                meshCollider.cookingOptions = ColliderBaker.Options;
+                meshCollider.sharedMesh = colliderMesh;
+            }
 
-            // 破片が消える時に、このメッシュ2つとマテリアル(共有分の参照)も破棄する
-            fragment.AddComponent<FragmentResources>().Init(spawn.mesh, spawn.colliderMesh, spawn.material);
+            // 破片が消える時に、このメッシュとマテリアル(共有分の参照)も破棄する
+            fragment.AddComponent<FragmentResources>().Init(spawn.mesh, spawn.colliderMeshes, spawn.material);
 
             var settings = spawn.settings;
             var rb = fragment.AddComponent<Rigidbody>();

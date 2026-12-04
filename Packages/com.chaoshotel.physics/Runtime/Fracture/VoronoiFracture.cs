@@ -113,18 +113,21 @@ namespace ChaosHotel.Physics.Fracture
         }
     }
 
-    // ボロノイ分割1回分の計算(セル1個につきBurstジョブ1個を並列に走らせる)と、その後片付け
+    // ボロノイ分割1回分の計算と、その後片付け
+    // 割る物は「凸の塊(ソース)の集まり」として受け取る。元の物体はメッシュ全体を1つのソースとして渡し、
+    // 欠けて残った塊・破片は覚えている凸の塊(ConvexCell)を1個ずつソースとして渡す
+    // ジョブは「種のセル1個 × ソース1個」ごとに1個(= 切れ端1個)。どれも凸 ∩ 凸 なので結果も凸になり、切り口の作り方の前提が崩れない
     // ネイティブメモリを抱えているので、終わったら(または途中で物体が消えたら)必ずDisposeする
     public sealed class VoronoiFractureTask : System.IDisposable
     {
-        // セル1個分のジョブの入出力
-        struct Cell
+        // 切れ端1個分(種のセル cell ∩ ソース source)のジョブの出力
+        struct Slice
         {
-            public NativeArray<float4> planes;
-            public NativeArray<int> planeOwners;
-            public NativeList<FractureVertex> surface;   // 元の表面の部分
-            public NativeList<FractureVertex> caps;      // 切り口の部分
-            public NativeList<int> neighbors;            // 切り口を共有している隣のセル
+            public int cell;
+            public int source;
+            public NativeList<FractureVertex> surface;   // ソースの面のうちセルに残った部分(face の印付き)
+            public NativeList<FractureVertex> caps;      // 新しくできた切り口
+            public NativeList<int> neighbors;            // 切り口を共有している隣のセル(種の番号)
             public NativeList<int2> capOwners;           // 切り口1枚ごとの (向こうのセル, 頂点数)
         }
 
@@ -135,50 +138,71 @@ namespace ChaosHotel.Physics.Fracture
             public float radius;
         }
 
-        NativeArray<FractureVertex> triangles;
-        readonly List<Cell> cells = new List<Cell>();
+        readonly List<NativeArray<FractureVertex>> sources = new List<NativeArray<FractureVertex>>();
+        readonly List<NativeArray<float4>> cellPlanes = new List<NativeArray<float4>>();
+        readonly List<NativeArray<int>> cellOwners = new List<NativeArray<int>>();
+        readonly List<Slice> slices = new List<Slice>();
+        int cellCount;
         JobHandle handle;
         bool disposed;
 
         public bool IsCompleted => handle.IsCompleted;
 
+        // 元の物体用: メッシュ全体を1つのソースにする(face は全部「元の表面」)
         public void Schedule(FractureVertex[] worldVertices, int[] triangleIndices, List<Vector3> seeds, Bounds bounds,
             Vector3 grainAxis, float grainStretch)
         {
-            // 元メッシュの全三角形。全セルのジョブで共通に読み取り専用で使う
-            triangles = FractureMeshUtility.BuildTriangleArray(worldVertices, triangleIndices, Allocator.Persistent);
+            var whole = FractureMeshUtility.BuildTriangleArray(worldVertices, triangleIndices, Allocator.Persistent);
+            Schedule(new List<NativeArray<FractureVertex>> { whole }, seeds, bounds, grainAxis, grainStretch);
+        }
 
-            var handles = new NativeArray<JobHandle>(seeds.Count, Allocator.Temp);
+        // 凸の塊の集まり用: 各ソースは閉じた凸の立体の三角形(ワールド座標、3頂点で1つ)。所有権はこのタスクに移る
+        public void Schedule(List<NativeArray<FractureVertex>> sourceTriangles, List<Vector3> seeds, Bounds bounds,
+            Vector3 grainAxis, float grainStretch)
+        {
+            sources.AddRange(sourceTriangles);
+            cellCount = seeds.Count;
+
+            var handles = new NativeArray<JobHandle>(seeds.Count * sources.Count, Allocator.Temp);
             var planeList = new List<float4>();
             var ownerList = new List<int>();
+            int h = 0;
 
-            for (int s = 0; s < seeds.Count; s++)
+            for (int c = 0; c < seeds.Count; c++)
             {
-                VoronoiFracture.BuildCellPlanes(seeds, s, bounds, grainAxis, grainStretch, planeList, ownerList);
+                // セルの平面はソースによらず同じなので1回だけ作り、そのセルの全ジョブで読み取り専用で共有する
+                VoronoiFracture.BuildCellPlanes(seeds, c, bounds, grainAxis, grainStretch, planeList, ownerList);
+                var planes = new NativeArray<float4>(planeList.ToArray(), Allocator.Persistent);
+                var owners = new NativeArray<int>(ownerList.ToArray(), Allocator.Persistent);
+                cellPlanes.Add(planes);
+                cellOwners.Add(owners);
 
-                var cell = new Cell
+                for (int s = 0; s < sources.Count; s++)
                 {
-                    planes = new NativeArray<float4>(planeList.ToArray(), Allocator.Persistent),
-                    planeOwners = new NativeArray<int>(ownerList.ToArray(), Allocator.Persistent),
-                    surface = new NativeList<FractureVertex>(256, Allocator.Persistent),
-                    caps = new NativeList<FractureVertex>(128, Allocator.Persistent),
-                    neighbors = new NativeList<int>(8, Allocator.Persistent),
-                    capOwners = new NativeList<int2>(16, Allocator.Persistent),
-                };
-                cells.Add(cell);
+                    var slice = new Slice
+                    {
+                        cell = c,
+                        source = s,
+                        surface = new NativeList<FractureVertex>(64, Allocator.Persistent),
+                        caps = new NativeList<FractureVertex>(64, Allocator.Persistent),
+                        neighbors = new NativeList<int>(8, Allocator.Persistent),
+                        capOwners = new NativeList<int2>(16, Allocator.Persistent),
+                    };
+                    slices.Add(slice);
 
-                handles[s] = new FractureCellJob
-                {
-                    triangles = triangles,
-                    cellPlanes = cell.planes,
-                    planeOwners = cell.planeOwners,
-                    meshCenter = bounds.center,
-                    meshExtent = bounds.size.magnitude + 1f,
-                    outVertices = cell.surface,
-                    outCapVertices = cell.caps,
-                    outNeighbors = cell.neighbors,
-                    outCapOwners = cell.capOwners,
-                }.Schedule();
+                    handles[h++] = new FractureCellJob
+                    {
+                        triangles = sources[s],
+                        cellPlanes = planes,
+                        planeOwners = owners,
+                        meshCenter = bounds.center,
+                        meshExtent = bounds.size.magnitude + 1f,
+                        outVertices = slice.surface,
+                        outCapVertices = slice.caps,
+                        outNeighbors = slice.neighbors,
+                        outCapOwners = slice.capOwners,
+                    }.Schedule();
+                }
             }
 
             handle = JobHandle.CombineDependencies(handles);
@@ -186,81 +210,103 @@ namespace ChaosHotel.Physics.Fracture
             JobHandle.ScheduleBatchedJobs(); // すぐにワーカースレッドで走り始めさせる
         }
 
-        // 計算の完了を待ってMeshを作る(Meshの作成はメインスレッドでしかできない)。小さすぎる破片は捨てる
-        // 割合だけで判定すると、ホテルの壁のような大きい物の「小さい破片」が人より大きくなるので、絶対的な体積でも判定する
-        // worldToSolid: 割れた瞬間のワールド座標 → 元の物体の座標(立体テクスチャ用。→ FractureMeshUtility.SolidUVChannel)
         public List<FracturePiece> Complete(float totalVolume, float minFragmentVolume, Matrix4x4 worldToSolid) =>
             Complete(totalVolume, minFragmentVolume, worldToSolid, null, out _);
 
-        // chip を渡すと欠ける壊れ方になる: 衝突点から chip.radius 以内に中心があるセル(と衝突点のセル)だけを破片として返し、
-        // 残りのセルは「切り口でつながっている塊」ごとに1つの FracturePart にまとめて parts に返す
-        // 残るセルが無ければ(範囲が物体全体を覆った)、全部が破片になり parts は空
+        // 計算の完了を待って、破片(と欠ける時は残った塊)を作る(Meshの作成はメインスレッドでしかできない)
+        //   chip を渡すと欠ける壊れ方: 衝突点から chip.radius 以内に中心があるセル(と衝突点のセル)だけを破片として返し、
+        //   残りのセルは「切り口でつながっている塊」ごとに1つの FracturePart にまとめて parts に返す
+        //   残るセルが無ければ(範囲が物体全体を覆った)、全部が破片になり parts は空
+        // 小さすぎるセルは捨てる。割合だけで判定すると、ホテルの壁のような大きい物の「小さい破片」が人より大きくなるので、絶対的な体積でも判定する
+        // worldToSolid: 割れた瞬間のワールド座標 → 元の物体の座標(立体テクスチャ用。→ FractureMeshUtility.SolidUVChannel)
         public List<FracturePiece> Complete(float totalVolume, float minFragmentVolume, Matrix4x4 worldToSolid,
             ChipRequest? chip, out List<FracturePart> parts)
         {
             handle.Complete();
             parts = new List<FracturePart>();
 
-            // 1. 使うセルを決める(元メッシュが無い・小さすぎるセルは捨てる)
-            //    割合だけで判定すると、ホテルの壁のような大きい物の「小さい破片」が人より大きくなるので、絶対的な体積でも判定する
-            var used = new List<int>();
-            var centers = new Dictionary<int, Vector3>();
-            var volumes = new Dictionary<int, float>();
-            for (int i = 0; i < cells.Count; i++)
+            // 1. 中身のある切れ端と、セルごとの体積・重心・隣
+            var sliceAt = new Dictionary<long, int>(); // (セル, ソース) → slices の番号
+            var cellSlices = new List<int>[cellCount];
+            var cellVolume = new float[cellCount];
+            var cellCenter = new Vector3[cellCount];
+            var measure = new List<FractureVertex>();
+            for (int i = 0; i < slices.Count; i++)
             {
-                var cell = cells[i];
-                if (cell.surface.Length + cell.caps.Length < 3) continue; // このセルに元メッシュが無かった(空洞部分など)
-                MeasureCell(cell, out Vector3 center, out Vector3 size);
-                float cellVolume = size.x * size.y * size.z;
-                if (cellVolume < totalVolume * 0.0005f || cellVolume < minFragmentVolume) continue;
-                used.Add(i);
-                centers[i] = center;
-                volumes[i] = cellVolume * 0.5f; // 外枠の箱の半分を体積の目安にする(凸の塊は箱の半分くらい)
+                var slice = slices[i];
+                if (slice.surface.Length + slice.caps.Length < 3) continue; // このセルにこのソースが無かった
+                measure.Clear();
+                for (int k = 0; k < slice.surface.Length; k++) measure.Add(slice.surface[k]);
+                for (int k = 0; k < slice.caps.Length; k++) measure.Add(slice.caps[k]);
+                ConvexBodyBuilder.MeasureConvex(measure, out float v, out Vector3 centroid);
+                if (v < 1e-7f) continue; // 潰れた切れ端
+
+                sliceAt[Key(slice.cell, slice.source)] = i;
+                (cellSlices[slice.cell] ??= new List<int>()).Add(i);
+                cellCenter[slice.cell] = (cellCenter[slice.cell] * cellVolume[slice.cell] + centroid * v) / (cellVolume[slice.cell] + v);
+                cellVolume[slice.cell] += v;
+            }
+
+            var used = new List<int>();
+            for (int c = 0; c < cellCount; c++)
+            {
+                if (cellSlices[c] == null) continue; // このセルに元メッシュが無かった(空洞部分など)
+                if (cellVolume[c] < totalVolume * 0.0005f || cellVolume[c] < minFragmentVolume)
+                {
+                    foreach (int i in cellSlices[c]) sliceAt.Remove(Key(slices[i].cell, slices[i].source)); // 捨てたセルとの境目は「見える切り口」になる
+                    continue;
+                }
+                used.Add(c);
             }
 
             // 2. 外れるセルと残るセルに分ける
             var detached = new HashSet<int>();
             if (chip.HasValue)
             {
-                var c = chip.Value;
+                var request = chip.Value;
                 int nearest = -1;
                 float nearestDist = float.MaxValue;
-                foreach (int i in used)
+                foreach (int c in used)
                 {
-                    float d = Vector3.Distance(centers[i], c.impactPoint);
-                    if (d <= c.radius || i == 0) detached.Add(i); // セル0 は衝突点の種のセル。必ず外す
-                    if (d < nearestDist) { nearestDist = d; nearest = i; }
+                    float d = Vector3.Distance(cellCenter[c], request.impactPoint);
+                    if (d <= request.radius || c == 0) detached.Add(c); // セル0 は衝突点の種のセル。必ず外す
+                    if (d < nearestDist) { nearestDist = d; nearest = c; }
                 }
                 if (detached.Count == 0 && nearest >= 0) detached.Add(nearest); // 少なくとも1つは欠ける
             }
             else
             {
-                foreach (int i in used) detached.Add(i);
+                foreach (int c in used) detached.Add(c);
             }
 
-            // 3. 外れるセルは今まで通り1個ずつ破片にする
+            // 3. 外れるセルは1個ずつ破片にする
             var pieces = new List<FracturePiece>();
-            foreach (int i in used)
+            foreach (int c in used)
             {
-                if (!detached.Contains(i)) continue;
-                var cell = cells[i];
-                Mesh mesh = FractureMeshUtility.BuildMesh(cell.surface, cell.caps, worldToSolid, out Vector3 center);
-                pieces.Add(new FracturePiece(mesh, center, volumes[i])
+                if (!detached.Contains(c)) continue;
+                var body = BuildBody(new List<int> { c }, cellSlices, sliceAt, worldToSolid);
+                var neighbors = new HashSet<int>();
+                foreach (int i in cellSlices[c])
+                    foreach (int nb in slices[i].neighbors) if (nb != c) neighbors.Add(nb);
+                pieces.Add(new FracturePiece(body.mesh, body.center, body.volume)
                 {
-                    cell = i,
-                    neighbors = cell.neighbors.AsArray().ToArray(),
+                    cell = c,
+                    neighbors = new List<int>(neighbors).ToArray(),
+                    convexCells = body.cells,
+                    colliders = body.colliders,
                 });
             }
 
             // 4. 残るセルを、切り口でつながっているもの同士でまとめる(幅優先でたどる)
             //    隣の情報は両側のジョブが別々に出すので、どちらか片方が「隣」と言えばつながっているとみなす
             var remaining = new HashSet<int>();
-            foreach (int i in used) if (!detached.Contains(i)) remaining.Add(i);
-            var adjacency = new Dictionary<int, List<int>>();
-            foreach (int i in remaining) adjacency[i] = new List<int>();
-            foreach (int i in remaining)
-                foreach (int n in cells[i].neighbors)
-                    if (remaining.Contains(n) && n != i) { adjacency[i].Add(n); adjacency[n].Add(i); }
+            foreach (int c in used) if (!detached.Contains(c)) remaining.Add(c);
+            var adjacency = new Dictionary<int, HashSet<int>>();
+            foreach (int c in remaining) adjacency[c] = new HashSet<int>();
+            foreach (int c in remaining)
+                foreach (int i in cellSlices[c])
+                    foreach (int nb in slices[i].neighbors)
+                        if (nb != c && remaining.Contains(nb)) { adjacency[c].Add(nb); adjacency[nb].Add(c); }
 
             var visited = new HashSet<int>();
             var queue = new Queue<int>();
@@ -276,71 +322,67 @@ namespace ChaosHotel.Physics.Fracture
                     foreach (int v in adjacency[u])
                         if (visited.Add(v)) queue.Enqueue(v);
                 }
-                parts.Add(BuildPart(component, volumes, centers, worldToSolid));
+                var body = BuildBody(component, cellSlices, sliceAt, worldToSolid);
+                parts.Add(new FracturePart
+                {
+                    mesh = body.mesh,
+                    center = body.center,
+                    volume = body.volume,
+                    colliders = body.colliders,
+                    convexCells = body.cells,
+                });
             }
 
             Dispose();
             return pieces;
         }
 
-        // セルの頂点の平均(BuildMesh の中心と同じ)と外枠の大きさ
-        static void MeasureCell(Cell cell, out Vector3 center, out Vector3 size)
-        {
-            float3 sum = float3.zero, min = new float3(float.MaxValue), max = new float3(float.MinValue);
-            int count = 0;
-            void Add(NativeList<FractureVertex> list)
-            {
-                for (int i = 0; i < list.Length; i++)
-                {
-                    float3 p = list[i].position;
-                    sum += p; min = math.min(min, p); max = math.max(max, p);
-                    count++;
-                }
-            }
-            Add(cell.surface);
-            Add(cell.caps);
-            center = count > 0 ? (Vector3)(sum / count) : Vector3.zero;
-            size = count > 0 ? (Vector3)(max - min) : Vector3.zero;
-        }
+        static long Key(int cell, int source) => ((long)cell << 32) | (uint)source;
 
-        // 残るセルの塊を1つの物にする
-        //   見た目: 全セルの表面と切り口を1つのメッシュにまとめる。ただし塊の中のセル同士の切り口(外から見えない)は入れない
-        //   当たり判定: 塊はへこんだ形になり得る(穴の開いた壁など)。動く物の MeshCollider は凸しか使えないので、
-        //              セルごとの凸の当たり判定を複数持たせる(1つの Rigidbody に複数のコライダー = 複合コライダー)
-        FracturePart BuildPart(List<int> component, Dictionary<int, float> volumes, Dictionary<int, Vector3> centers, Matrix4x4 worldToSolid)
+        // セルの集まりを1つの物にする。各三角形の「向こう側」を、この物の中の切れ端の番号に読み替えてから ConvexBodyBuilder に渡す
+        //   ソースの面(face の印):  -1 / -2 はそのまま。0以上 = 前回の別の凸の塊 s' との境目
+        //                           → 同じセルの (セル, s') の切れ端がこの物の中にあれば境目(見えない)、無ければ見える切り口
+        //   新しい切り口(向こうのセル c'): 同じソースの (c', ソース) の切れ端がこの物の中にあれば境目、無ければ見える切り口
+        ConvexBodyBuilder.Body BuildBody(List<int> cells, List<int>[] cellSlices, Dictionary<long, int> sliceAt, Matrix4x4 worldToSolid)
         {
-            var members = new HashSet<int>(component);
-            var surface = new NativeList<FractureVertex>(1024, Allocator.Temp);
-            var caps = new NativeList<FractureVertex>(512, Allocator.Temp);
-            float volume = 0f;
-            foreach (int i in component)
-            {
-                var cell = cells[i];
-                volume += volumes[i];
-                surface.AddRange(cell.surface.AsArray());
-                int offset = 0;
-                foreach (var owner in cell.capOwners)
+            var local = new Dictionary<int, int>(); // slices の番号 → この物の中の番号
+            var members = new List<int>();
+            foreach (int c in cells)
+                foreach (int i in cellSlices[c])
                 {
-                    if (!members.Contains(owner.x)) // 向こうが外れたセル・箱の面なら外から見える切り口
-                        caps.AddRange(cell.caps.AsArray().GetSubArray(offset, owner.y));
+                    if (!sliceAt.ContainsKey(Key(slices[i].cell, slices[i].source))) continue;
+                    local[i] = members.Count;
+                    members.Add(i);
+                }
+
+            int Resolve(int cell, int source)
+            {
+                if (sliceAt.TryGetValue(Key(cell, source), out int i) && local.TryGetValue(i, out int li)) return li;
+                return FractureVertex.CutFace;
+            }
+
+            var input = new List<ConvexBodyBuilder.Slice>(members.Count);
+            foreach (int i in members)
+            {
+                var slice = slices[i];
+                var built = new ConvexBodyBuilder.Slice();
+                for (int t = 0; t + 2 < slice.surface.Length; t += 3)
+                {
+                    int face = slice.surface[t].face;
+                    int target = face < 0 ? face : Resolve(slice.cell, face);
+                    built.Add(slice.surface[t], slice.surface[t + 1], slice.surface[t + 2], target);
+                }
+                int offset = 0;
+                foreach (var owner in slice.capOwners)
+                {
+                    int target = owner.x < 0 ? FractureVertex.CutFace : Resolve(owner.x, slice.source);
+                    for (int t = offset; t + 2 < offset + owner.y; t += 3)
+                        built.Add(slice.caps[t], slice.caps[t + 1], slice.caps[t + 2], target);
                     offset += owner.y;
                 }
+                input.Add(built);
             }
-            Mesh mesh = FractureMeshUtility.BuildMesh(surface, caps, worldToSolid, out Vector3 center);
-            surface.Dispose();
-            caps.Dispose();
-
-            // セルごとの凸の当たり判定(塊の中心を原点にする)。一度セル単体のメッシュを作って縮め、使い終わったら捨てる
-            var colliders = new Mesh[component.Count];
-            for (int k = 0; k < component.Count; k++)
-            {
-                var cell = cells[component[k]];
-                Mesh cellMesh = FractureMeshUtility.BuildMesh(cell.surface, cell.caps, worldToSolid, out Vector3 cellCenter);
-                colliders[k] = FractureMeshUtility.BuildInsetColliderMesh(cellMesh, cellCenter - center);
-                Object.Destroy(cellMesh);
-            }
-
-            return new FracturePart { mesh = mesh, center = center, volume = volume, colliders = colliders };
+            return ConvexBodyBuilder.Build(input, worldToSolid);
         }
 
         public void Dispose()
@@ -349,17 +391,20 @@ namespace ChaosHotel.Physics.Fracture
             disposed = true;
 
             handle.Complete(); // ジョブが使っている最中のメモリは解放できないので、先に完了を待つ
-            if (triangles.IsCreated) triangles.Dispose();
-            foreach (var cell in cells)
+            foreach (var s in sources) if (s.IsCreated) s.Dispose();
+            foreach (var p in cellPlanes) p.Dispose();
+            foreach (var o in cellOwners) o.Dispose();
+            foreach (var slice in slices)
             {
-                cell.planes.Dispose();
-                cell.planeOwners.Dispose();
-                cell.surface.Dispose();
-                cell.caps.Dispose();
-                cell.neighbors.Dispose();
-                cell.capOwners.Dispose();
+                slice.surface.Dispose();
+                slice.caps.Dispose();
+                slice.neighbors.Dispose();
+                slice.capOwners.Dispose();
             }
-            cells.Clear();
+            sources.Clear();
+            cellPlanes.Clear();
+            cellOwners.Clear();
+            slices.Clear();
         }
     }
 }

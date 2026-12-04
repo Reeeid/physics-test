@@ -11,19 +11,28 @@ namespace ChaosHotel.Physics.Fracture
     // edge: 切り口の頂点が「元の表面との境目(割れた縁)」にどれだけ近いか。1 = 縁、0 = 切り口の内側
     //   断面のシェーダーが、縁を欠けた・汚れた色に、内側を割れたばかりの色にするのに使う(→ FractureMeshUtility.SolidUVChannel)
     //   元の表面の頂点は 1 にしておく(表面のマテリアルは使わないので値は何でもよいが、補間した時に縁の値になるように)
+    //
+    // face: この頂点の三角形がどの面か(3頂点とも同じ値)。欠けて残った塊を、凸の塊の集まりとして切り直すのに使う(→ ConvexCell)
+    //   -1 = 元の表面、-2 = 見えている切り口、0以上 = 同じ物体の何番目の凸の塊との境目(外からは見えない面)
+    //   ジョブは三角形を切っても値をそのまま運ぶだけ(切り口として新しく作る面は outCapVertices に分けて出す)
     public struct FractureVertex
     {
+        public const int SurfaceFace = -1;
+        public const int CutFace = -2;
+
         public float3 position;
         public float3 normal;
         public float2 uv;
         public float edge;
+        public int face;
 
-        public FractureVertex(float3 position, float3 normal, float2 uv, float edge = 1f)
+        public FractureVertex(float3 position, float3 normal, float2 uv, float edge = 1f, int face = SurfaceFace)
         {
             this.position = position;
             this.normal = normal;
             this.uv = uv;
             this.edge = edge;
+            this.face = face;
         }
 
         // 辺の途中で切られた点は、両端の値を同じ比率で混ぜて求める
@@ -33,7 +42,8 @@ namespace ChaosHotel.Physics.Fracture
                 math.lerp(a.position, b.position, t),
                 math.normalizesafe(math.lerp(a.normal, b.normal, t)),
                 math.lerp(a.uv, b.uv, t),
-                math.lerp(a.edge, b.edge, t));
+                math.lerp(a.edge, b.edge, t),
+                a.face); // 同じ三角形の頂点同士なので face は同じ
         }
     }
 
