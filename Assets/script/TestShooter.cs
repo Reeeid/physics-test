@@ -1,3 +1,4 @@
+using System;
 using UnityEngine;
 using UnityEngine.InputSystem;
 
@@ -14,6 +15,11 @@ public class TestShooter : MonoBehaviour
     public float bulletSize = 0.15f;
     public float bulletLifetime = 5f;
     public Color bulletColor = Color.red;
+    [Tooltip("画面左下に仮の情報表示(OnGUI)を出す。Rive の HUD を使う時は HudController がオフにする")]
+    public bool showDebugGui = true;
+
+    public event Action Fired;                                              // 撃った瞬間(HUD の演出用)
+    public float BulletEnergy => 0.5f * bulletMass * bulletSpeed * bulletSpeed; // 運動エネルギー(J)
 
     Material bulletMaterial; // 全部の弾で共有する(撃つたびに作るとマテリアルが増え続ける)
 
@@ -47,7 +53,9 @@ public class TestShooter : MonoBehaviour
         rb.linearVelocity = transform.forward * bulletSpeed;
         rb.collisionDetectionMode = CollisionDetectionMode.ContinuousDynamic; // 高速なので貫通しないようにする
 
+        bullet.AddComponent<PlayerProjectile>(); // 当たって体力を削ったら HUD がヒットマーカーを出す
         Destroy(bullet, bulletLifetime);
+        Fired?.Invoke();
     }
 
     void OnDestroy()
@@ -57,8 +65,9 @@ public class TestShooter : MonoBehaviour
 
     void OnGUI()
     {
-        float momentum = bulletMass * bulletSpeed;                    // 運動量 = 止まった物に当たった時の力積の目安
-        float energy = 0.5f * bulletMass * bulletSpeed * bulletSpeed; // 運動エネルギー
+        if (!showDebugGui) return;
+        float momentum = bulletMass * bulletSpeed; // 運動量 = 止まった物に当たった時の力積の目安
+        float energy = BulletEnergy;
         string text = $"弾: {bulletSpeed:F1} m/s  ({bulletMass:F1}kg)\n運動量 {momentum:F0} N·s / エネルギー {energy:F0} J\nホイールで調整";
         GUI.Label(new Rect(10, Screen.height - 70, 320, 60), text, GUI.skin.box);
     }

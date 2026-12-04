@@ -32,6 +32,8 @@ public class Health : MonoBehaviour
 
     public event Action<Health, DamageInfo> Damaged;
     public event Action<Health, DamageInfo> Died;
+    // どの Health がダメージを受けても呼ばれる(HUD のヒットマーカーなど、全体を見たい側が使う)
+    public static event Action<Health, DamageInfo> AnyDamaged;
 
     // 回復が必要な状態か(HealthServiceが回復させる対象かどうか)
     internal bool NeedsRegen => !IsDead && regenPerSecond > 0f && Current < maxHealth;
@@ -71,6 +73,7 @@ public class Health : MonoBehaviour
         Current = Mathf.Max(0f, Current - info.amount);
         LastDamageTime = Time.time;
         Damaged?.Invoke(this, info);
+        AnyDamaged?.Invoke(this, info);
 
         if (Current <= 0f)
         {

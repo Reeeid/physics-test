@@ -30,6 +30,7 @@ public class Grabber : MonoBehaviour
 
     // Crosshairが読んで色を変えるためのフラグ。外からは読めるがここでしか書き換えない
     public bool IsAimingAtGrabbable { get; private set; }
+    public bool IsHolding => heldBody != null; // HUD が読む
 
     Rigidbody heldBody;      // 今掴んでいる物。何も掴んでいなければnull
     Transform holdPoint;     // カメラの前方、物を引き寄せる目標地点(見えないただの空オブジェクト)
