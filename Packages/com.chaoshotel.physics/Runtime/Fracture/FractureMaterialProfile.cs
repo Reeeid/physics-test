@@ -1,4 +1,4 @@
-﻿using UnityEngine;
+using UnityEngine;
 
 namespace ChaosHotel.Physics.Fracture
 {
@@ -16,11 +16,23 @@ namespace ChaosHotel.Physics.Fracture
 
         public BreakPattern pattern = BreakPattern.Voronoi;
 
+        // 割れるのに必要なエネルギー E_c = toughness × V^(2/3) × (Breakable の strengthMultiplier)
+        //   V^(2/3) は「大きさ L の物の断面積 L²」の目安。割るには断面を作るだけのエネルギーが要る、という破壊力学の考え方
+        //   (グリフィスの破壊エネルギー G [J/m²] × 新しくできる面積)を、形を問わず使える簡略式にしたもの
+        //   質量は L³、割れるエネルギーは L² で増えるので、大きい物ほど自分の重さで落ちた時に割れやすい(現実と同じ傾向)
+        // 値は実物の数値ではなく、このゲームの密度(実物の数十分の一)に合わせて調整したもの
+        [Header("丈夫さ")]
+        [Tooltip("靭性(J/m²)。割れるのに必要なエネルギー = 靭性 × 体積^(2/3)。大きいほど割れにくい")]
+        public float toughness = 300f;
+
         [Header("飛び散り方")]
-        [Tooltip("衝突点のすぐ近くの破片を弾き飛ばす強さ")]
-        public float explosionForce = 3f;
-        [Tooltip("衝突点からこの距離より遠い破片には力をかけない(重力で自然に崩れる)")]
+        [Tooltip("割れるのに使い切れずに余ったエネルギーのうち、破片の運動エネルギーになる割合(0〜1)。残りは音・熱・細かい粉になったとみなす\n" +
+                 "余りが大きいほど破片の数も増える(強く当たるほど細かく割れる)")]
+        [Range(0f, 1f)] public float kineticEfficiency = 0.15f;
+        [Tooltip("余ったエネルギーを配る範囲。衝突点からこの距離より遠い破片は力を受けない(重力で自然に崩れる)")]
         public float blastRadius = 0.5f;
+        [Tooltip("破片を弾く速さの上限(m/s)。速すぎる破片が薄い物をすり抜けないように")]
+        public float maxFragmentSpeed = 20f;
         [Tooltip("破片の空気抵抗")]
         public float drag = 0.3f;
 
@@ -66,34 +78,39 @@ namespace ChaosHotel.Physics.Fracture
             {
                 case Breakable.FragmentMaterial.Glass:
                     if (defaultGlass == null)
-                        defaultGlass = CreateDefault("Glass", BreakPattern.GlassPanel, explosion: 6f, blast: 0.8f, drag: 0.2f,
+                        defaultGlass = CreateDefault("Glass", BreakPattern.GlassPanel, toughness: 15f, efficiency: 0.3f, blast: 0.8f, drag: 0.2f,
                             grain: 1f, jitter: 0.15f, density: 8f, color: new Color(0.75f, 0.9f, 1f, 0.5f), transparent: true);
                     return defaultGlass;
 
                 case Breakable.FragmentMaterial.Stone:
                     // 石は当たった所だけ欠けて、残りは自重で崩れる(飛び散らない)
                     if (defaultStone == null)
-                        defaultStone = CreateDefault("Stone", BreakPattern.Voronoi, explosion: 0.1f, blast: 0.1f, drag: 1f,
+                        defaultStone = CreateDefault("Stone", BreakPattern.Voronoi, toughness: 800f, efficiency: 0.05f, blast: 0.1f, drag: 1f,
                             grain: 1f, jitter: 0.3f, density: 40f, color: new Color(0.5f, 0.5f, 0.5f), transparent: false);
                     return defaultStone;
 
                 default:
                     // 木は木目に沿って4倍細長い、ささくれ・割り箸状の破片になる
                     if (defaultWood == null)
-                        defaultWood = CreateDefault("Wood", BreakPattern.Voronoi, explosion: 3f, blast: 0.5f, drag: 0.3f,
+                        defaultWood = CreateDefault("Wood", BreakPattern.Voronoi, toughness: 300f, efficiency: 0.15f, blast: 0.5f, drag: 0.3f,
                             grain: 4f, jitter: 0.2f, density: 15f, color: new Color(0.55f, 0.4f, 0.25f), transparent: false);
                     return defaultWood;
             }
         }
 
-        static FractureMaterialProfile CreateDefault(string name, BreakPattern pattern, float explosion, float blast, float drag,
+        // 靭性の既定値の目安(ホテルのサンプルの部材で、3m 落ちると割れ、弾(2kg・25m/s = 625J)なら柱は2発):
+        //   ガラス 15  … 窓 1枚(2.4×1.2×0.04m)で 3.5J。軽く当たっても割れる
+        //   木     300 … 30cm の箱で 27J、壁 1枚で 280J
+        //   石     800 … 30cm の箱で 72J、梁 400J、柱 765J、床板 1100J
+        static FractureMaterialProfile CreateDefault(string name, BreakPattern pattern, float toughness, float efficiency, float blast, float drag,
             float grain, float jitter, float density, Color color, bool transparent)
         {
             var profile = CreateInstance<FractureMaterialProfile>();
             profile.name = "Default " + name;
             profile.hideFlags = HideFlags.DontSave; // シーンやアセットに保存されないようにする
             profile.pattern = pattern;
-            profile.explosionForce = explosion;
+            profile.toughness = toughness;
+            profile.kineticEfficiency = efficiency;
             profile.blastRadius = blast;
             profile.drag = drag;
             profile.grainStretch = grain;
@@ -110,8 +127,10 @@ namespace ChaosHotel.Physics.Fracture
             return new FractureSettings
             {
                 pattern = pattern,
-                explosionForce = explosionForce,
+                toughness = Mathf.Max(0f, toughness),
+                kineticEfficiency = Mathf.Clamp01(kineticEfficiency),
                 blastRadius = Mathf.Max(0.001f, blastRadius),
+                maxFragmentSpeed = Mathf.Max(0f, maxFragmentSpeed),
                 drag = drag,
                 grainStretch = Mathf.Max(1f, grainStretch),
                 jitter = jitter,
@@ -127,8 +146,10 @@ namespace ChaosHotel.Physics.Fracture
     public struct FractureSettings
     {
         public FractureMaterialProfile.BreakPattern pattern;
-        public float explosionForce;
+        public float toughness;
+        public float kineticEfficiency;
         public float blastRadius;
+        public float maxFragmentSpeed;
         public float drag;
         public float grainStretch;
         public float jitter;

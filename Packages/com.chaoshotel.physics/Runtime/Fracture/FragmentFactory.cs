@@ -16,10 +16,11 @@ namespace ChaosHotel.Physics.Fracture
             public Mesh colliderMesh;          // 当たり判定用のメッシュ。ColliderBaker で下ごしらえ(cook)済みのもの
             public Vector3 position;
             public Quaternion rotation;        // 割れた瞬間から入れ替えまでに元の物体が回転した分
-            public Vector3 impactPoint;
             public float volume;
+            public float mass;                 // 密度 × 体積(下限あり)。弾く速さの計算にも使うので、呼び出し側で決める(→ FragmentMass)
             public Vector3 velocity;           // 元の物体の、この破片の位置での速度
             public Vector3 angularVelocity;
+            public Vector3 kick;               // 割れた時のエネルギーで弾かれる速度(EnergyKick で求める)。velocity に足す
         }
 
         // 破片用のマテリアルを作る。1回の破壊につき1つだけ作り、全破片で共有する(複製の数を減らし、まとめて描画しやすくする)
@@ -68,6 +69,53 @@ namespace ChaosHotel.Physics.Fracture
             return new SharedMaterial(material);
         }
 
+        // 破片の質量 = 密度 × 体積。下限を設けて物理が不安定にならないようにする(軽すぎる物は重い物に押されて暴れる)
+        public static float FragmentMass(float density, float volume) => Mathf.Max(density * volume, 0.05f);
+
+        // 割れるのに使い切れずに余ったエネルギー(excess)の一部を、破片の運動エネルギーとして配り、それぞれの弾かれる速度を返す
+        //
+        //   配るエネルギー  K = kineticEfficiency × excess
+        //   破片 i の取り分 w_i = (1 − 距離_i / 半径)²  を合計 1 になるよう正規化
+        //   速さ           v_i = √(2 w_i K / m_i)  (½ m v² = w_i K)、向きは衝突点から破片の中心へ。maxFragmentSpeed で頭打ち
+        //
+        // 衝突点のすぐ近くの欠片だけが弾け、離れた塊はほぼ力を受けない(距離で急に減衰させる)
+        // → 大きい塊は噛み合ったまま残り、支えを失った所から重力で切り口を滑り落ちて崩れる
+        // 半径(blastRadius)の中に破片の中心が1つも無いと誰も受け取れないので、半径は「一番近い破片までの距離の1.5倍」以上にする
+        // 力(AddExplosionForce)ではなく速度で直接入れるので、同じエネルギーなら軽い破片ほど速く飛ぶ(エネルギーの収支が合う)
+        public static void EnergyKick(FractureSettings settings, Vector3 impactPoint, float excessEnergy,
+            Vector3[] centers, float[] masses, Vector3[] kicks)
+        {
+            int n = centers.Length;
+            for (int i = 0; i < n; i++) kicks[i] = Vector3.zero;
+            float energy = settings.kineticEfficiency * excessEnergy;
+            if (energy <= 0f || n == 0) return;
+
+            float nearest = float.MaxValue;
+            for (int i = 0; i < n; i++) nearest = Mathf.Min(nearest, Vector3.Distance(centers[i], impactPoint));
+            float radius = Mathf.Max(settings.blastRadius, nearest * 1.5f);
+
+            float totalWeight = 0f;
+            var weights = new float[n];
+            for (int i = 0; i < n; i++)
+            {
+                float f = Mathf.Clamp01(1f - Vector3.Distance(centers[i], impactPoint) / radius);
+                weights[i] = f * f;
+                totalWeight += weights[i];
+            }
+            if (totalWeight <= 0f) return;
+
+            for (int i = 0; i < n; i++)
+            {
+                if (weights[i] <= 0f) continue;
+                float speed = Mathf.Sqrt(2f * energy * weights[i] / totalWeight / masses[i]);
+                speed = Mathf.Min(speed, settings.maxFragmentSpeed);
+                Vector3 dir = centers[i] - impactPoint;
+                // 衝突点がちょうど中心だった時は向きが決まらないので、ランダムな向きにする
+                dir = dir.sqrMagnitude > 1e-8f ? dir.normalized : Random.onUnitSphere;
+                kicks[i] = dir * speed;
+            }
+        }
+
         public static GameObject Create(Spawn spawn)
         {
             var fragment = new GameObject("Fragment");
@@ -97,16 +145,12 @@ namespace ChaosHotel.Physics.Fracture
 
             var settings = spawn.settings;
             var rb = fragment.AddComponent<Rigidbody>();
-            rb.mass = Mathf.Max(settings.density * spawn.volume, 0.05f); // 質量=密度×体積。下限を設けて物理が不安定にならないようにする
+            rb.mass = spawn.mass;
             rb.linearDamping = settings.drag;
-            rb.linearVelocity = spawn.velocity; // 元の物体が動いてたなら、その勢いのまま破片になる
-
-            // 衝突点のすぐ近くの欠片だけ弾け飛ばし、離れた塊はほぼ力を受けない(距離で急に減衰させる)
-            // → 大きい塊は噛み合ったまま残り、支えを失った所から重力で切り口を滑り落ちて崩れる
-            float falloff = Mathf.Clamp01(1f - Vector3.Distance(spawn.position, spawn.impactPoint) / settings.blastRadius);
-            falloff *= falloff;
-            rb.AddExplosionForce(settings.explosionForce * falloff, spawn.impactPoint, settings.blastRadius, 0.2f, ForceMode.Impulse);
-            rb.angularVelocity = spawn.angularVelocity + Random.insideUnitSphere * settings.explosionForce * falloff;
+            // 元の物体が動いてたなら、その勢いのまま破片になる。そこに割れた時のエネルギーで弾かれた分を足す
+            rb.linearVelocity = spawn.velocity + spawn.kick;
+            // 弾かれた破片は少し回転させる(速さ 1m/s あたり最大 2rad/s。まっすぐ飛ぶだけだと作り物っぽい)
+            rb.angularVelocity = spawn.angularVelocity + Random.insideUnitSphere * (spawn.kick.magnitude * 2f);
 
             fragment.AddComponent<Grabbable>(); // 残骸は拾える
             return fragment;

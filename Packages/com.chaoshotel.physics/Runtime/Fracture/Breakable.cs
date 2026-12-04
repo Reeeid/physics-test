@@ -8,7 +8,9 @@ using ChaosHotel.Physics.Damage;
 
 namespace ChaosHotel.Physics.Fracture
 {
-    // 体力(Health)が0になったら破片に分解する。体力を減らすのは ImpactDamage(衝突の衝撃)など
+    // 体力(Health)が0になったら破片に分解する。体力を減らすのは ImpactDamage(衝突で吸収したエネルギー)など
+    // 体力の単位はエネルギー(J)で、満タンの値は「割れるのに必要なエネルギー」= 素材の靭性 × 体積^(2/3)(autoHealth)。
+    // 体力を0にした一撃の余り(DamageInfo.overkill)が大きいほど細かく割れ、その一部が破片の運動エネルギーになる
     // 破片は全てGrabbable。一定以上の大きさの破片は、maxSplitDepth回まではさらに割れる(それ以上は割れない=破片だらけ防止)
     //
     // このクラスは「いつ割れるか」と「元の物体と破片の入れ替え」だけを担当する。割れ方の計算は Fracture フォルダの各クラス:
@@ -32,7 +34,16 @@ namespace ChaosHotel.Physics.Fracture
         public FragmentMaterial fragmentMaterial = FragmentMaterial.Wood;
         [Tooltip("空なら fragmentMaterial に応じた既定値を使う")]
         public FractureMaterialProfile profile;
-        public int fragmentCount = 6; // 何個の破片に割るか(Inspectorで調整可能)
+        [Tooltip("一番強く割れた時の破片の数。ぎりぎり割れた時はこの1/3(最低2)で、余ったエネルギーが大きいほどこの数に近づく")]
+        public int fragmentCount = 6;
+
+        [Header("丈夫さ")]
+        [Tooltip("体力(Health.maxHealth)を、割れるのに必要なエネルギー(靭性 × 体積^(2/3) × strengthMultiplier)で自動的に決める")]
+        public bool autoHealth = true;
+        [Tooltip("この物だけ丈夫さを変える倍率(素材のプロファイルを分けずに、柱だけ固くする等)")]
+        public float strengthMultiplier = 1f;
+
+        [Header("分割")]
         public int maxSplitDepth = 2;      // 元の物体から数えて最大何回まで割れるか
         public float minSplitSize = 0.5f;  // 破片の一番長い辺がこれ以上なら、その破片もさらに割れる
         public float minFragmentVolume = 0.001f; // これより体積が小さい破片は生成しない(既定は10cm角)。ガラスは板なので対象外
@@ -45,6 +56,15 @@ namespace ChaosHotel.Physics.Fracture
         public FractureMaterialProfile Profile => profile != null ? profile : FractureMaterialProfile.GetDefault(fragmentMaterial);
 
         public Health Health { get { EnsureHealth(); return health; } }
+
+        // 割れるのに必要なエネルギー(J)。autoHealth なら Awake で決めた値、そうでなければ手で設定した最大体力
+        // 破片の数を決める時の基準にもなる(余ったエネルギー ÷ これ)
+        public float BreakEnergy => Health.maxHealth;
+
+        // 割れるのに必要なエネルギー E_c = 靭性 × V^(2/3) × 倍率。サンプルやエディタのラベルからも使えるよう static にしてある
+        // V^(2/3) は大きさ L の物の断面積 L² の目安(詳しくは FractureMaterialProfile.toughness)
+        public static float ComputeBreakEnergy(FractureMaterialProfile profile, float volume, float multiplier = 1f) =>
+            profile.toughness * Mathf.Pow(Mathf.Max(0f, volume), 2f / 3f) * Mathf.Max(0f, multiplier);
 
         // StepBreak の結果
         internal enum StepResult
@@ -62,6 +82,7 @@ namespace ChaosHotel.Physics.Fracture
         internal Matrix4x4 localToSolid = Matrix4x4.identity;
 
         bool broken;
+        float pendingExcess = -1f;   // 割れる時に余ったエネルギー(J)。負なら不明(ForceBreak など)で、最大の数に割る
         Vector3 pendingLocalImpact;  // 破壊の順番待ちの間に物体が動いても衝突点がずれないよう、ローカル座標で覚えておく
         FractureService fractureService; // 破壊の依頼先。シーンにLifetimeScope(RegisterChaosPhysics)が無い時はnull(その場で割れる)
         Health health;
@@ -79,6 +100,28 @@ namespace ChaosHotel.Physics.Fracture
         void Awake()
         {
             EnsureHealth();
+            if (autoHealth) ApplyAutoHealth(MeasureVolume());
+        }
+
+        // 体力の満タンを、割れるのに必要なエネルギーにする。破片は親が、計算済みの正確な体積で呼び直す
+        internal void ApplyAutoHealth(float volume)
+        {
+            health.maxHealth = ComputeBreakEnergy(Profile, volume, strengthMultiplier);
+            health.ResetToFull();
+        }
+
+        // 体積の目安 = メッシュの外枠の箱 × 拡大率(箱や板ならぴったり。丸い物は少し大きめに出る)
+        float MeasureVolume()
+        {
+            var meshFilter = GetComponent<MeshFilter>();
+            Vector3 size;
+            if (meshFilter != null && meshFilter.sharedMesh != null)
+                size = Vector3.Scale(meshFilter.sharedMesh.bounds.size, transform.lossyScale);
+            else if (TryGetComponent(out Renderer r))
+                size = r.bounds.size;
+            else
+                size = transform.lossyScale;
+            return Mathf.Abs(size.x * size.y * size.z);
         }
 
         // [Inject] で渡されていない時(実行中に Instantiate した物、起動時に非アクティブだった物など)は、
@@ -133,22 +176,27 @@ namespace ChaosHotel.Physics.Fracture
             if (fractureService == null) fractureService = ChaosPhysicsServices.Fracture;
         }
 
+        // 体力が0になった時、受けたエネルギーをどう使うか
+        // 今は「脆い」(割れる)だけ。曲がる・へこむ(鉄などの展性)や、跳ね返す(ゴムなどの弾性)を素材の種類として足す時は、
+        // ここで素材の応じ方を分ける(余ったエネルギー info.overkill を、割る代わりに変形や反発に使う)
         void OnHealthDepleted(Health _, DamageInfo info)
         {
-            if (!broken) RequestBreak(info.point);
+            if (!broken) RequestBreak(info.point, info.overkill);
         }
 
         // 体力に関係なく割る(建物の部材が荷重に耐えられなくなった時など)。すでに割れていれば何もしない
-        public void ForceBreak(Vector3 worldPoint)
+        // excessEnergy は割れるのに使い切れずに余ったエネルギー(J)。負(省略)なら fragmentCount の数に割り、破片は弾かない
+        public void ForceBreak(Vector3 worldPoint, float excessEnergy = -1f)
         {
             if (broken) return;
-            RequestBreak(worldPoint);
+            RequestBreak(worldPoint, excessEnergy);
         }
 
         // その場では割らず、FractureServiceに依頼する(1フレームに処理する件数を制限して、連鎖崩壊でも固まらないように)
-        void RequestBreak(Vector3 impactPoint)
+        void RequestBreak(Vector3 impactPoint, float excessEnergy)
         {
             broken = true; // 順番待ちの間に何度も依頼しないように
+            pendingExcess = excessEnergy;
             pendingLocalImpact = transform.InverseTransformPoint(impactPoint);
 
             ResolveFractureService(); // Start より前に割れた場合(生成した直後に ForceBreak された等)にも拾えるように
@@ -176,6 +224,7 @@ namespace ChaosHotel.Physics.Fracture
 
             var settings = Profile.ToSettings();
             settings.density = GetEffectiveDensity(volume, settings.density);
+            int count = FragmentCountFor(pendingExcess);
 
             // 立体テクスチャの座標の基準: 割れた瞬間のワールド座標 → 元の物体の座標
             // 元の物体は「ローカル軸・メートル単位」。拡大率を掛け戻すので、引き伸ばした箱でも模様の大きさが揃う
@@ -189,6 +238,7 @@ namespace ChaosHotel.Physics.Fracture
                 positionAtBreak = transform.position,
                 rotationAtBreak = transform.rotation,
                 volumeAtBreak = volume,
+                excessEnergy = Mathf.Max(0f, pendingExcess),
                 worldToSolid = solidFrame * transform.worldToLocalMatrix,
             };
 
@@ -200,8 +250,8 @@ namespace ChaosHotel.Physics.Fracture
                 // ガラス(2Dの計算)と予備の塊(箱分割+ゴツゴツ塊。元メッシュの情報自体が無い物)は軽いので、
                 // 計算はその場で済ませて、下ごしらえの段階から始める
                 var pieces = settings.pattern == FractureMaterialProfile.BreakPattern.GlassPanel
-                    ? GlassFracture.Build(impactPoint, bounds, Mathf.Max(2, fragmentCount))
-                    : ChunkFracture.Build(impactPoint, bounds, fragmentCount, settings.jitter);
+                    ? GlassFracture.Build(impactPoint, bounds, count)
+                    : ChunkFracture.Build(impactPoint, bounds, count, settings.jitter);
                 // ジョブを通らないので、立体テクスチャの座標はここで書く(破片のメッシュはワールド軸・破片の中心が原点)
                 foreach (var piece in pieces)
                     FractureMeshUtility.WriteSolidCoords(piece.mesh, context.worldToSolid * Matrix4x4.Translate(piece.center));
@@ -210,7 +260,7 @@ namespace ChaosHotel.Physics.Fracture
             else
             {
                 // ボロノイで割る。重いので計算はワーカースレッドで複数フレームかけ、計算中も元の物体は普通に動き続ける(空中で止まらない)
-                var seeds = VoronoiFracture.GenerateSeeds(impactPoint, bounds, Mathf.Max(2, fragmentCount));
+                var seeds = VoronoiFracture.GenerateSeeds(impactPoint, bounds, count);
                 pendingTask = new VoronoiFractureTask();
                 pendingTask.Schedule(
                     FractureMeshUtility.GetWorldVertices(transform, sourceMesh), sourceMesh.triangles, seeds, bounds,
@@ -221,6 +271,22 @@ namespace ChaosHotel.Physics.Fracture
             // 以降の段階を進めてもらう。サービスが無いシーンでは、自分のコルーチンで毎フレーム進める
             if (fractureService != null) fractureService.TrackInFlight(this);
             else StartCoroutine(StepUntilFinished());
+        }
+
+        // 破片の数を、割れるのに使い切れずに余ったエネルギーで決める(強く当たるほど細かく割れる)
+        //   x = 余り ÷ 割れるのに必要なエネルギー(ぎりぎり割れたら 0、必要な分の倍を受けたら 1)
+        //   数 = 最小数 × (1 + x)^1.5  を [最小数, fragmentCount] に収める。最小数 = fragmentCount の1/3(最低2)
+        // 1.5乗は「新しくできる面積 ∝ 破片の数^(1/3)」の逆から来る目安で、余りが増えるほど急に細かくなる
+        // 余りが不明(ForceBreak で数を指定しない時)は fragmentCount
+        int FragmentCountFor(float excessEnergy)
+        {
+            int max = Mathf.Max(2, fragmentCount);
+            if (excessEnergy < 0f) return max;
+            int min = Mathf.Max(2, Mathf.CeilToInt(max / 3f));
+            float breakEnergy = BreakEnergy;
+            float x = breakEnergy > 0f ? excessEnergy / breakEnergy : (excessEnergy > 0f ? float.MaxValue : 0f);
+            float n = min * Mathf.Pow(1f + Mathf.Min(x, 1000f), 1.5f);
+            return Mathf.Clamp(Mathf.RoundToInt(n), min, max);
         }
 
         // 割れる処理を1段階だけ進める。ジョブがまだ終わっていなければ何もしない
@@ -290,6 +356,7 @@ namespace ChaosHotel.Physics.Fracture
             public Vector3 positionAtBreak; // 割れた瞬間の位置と向き。破片の計算はこの姿勢で行う
             public Quaternion rotationAtBreak;
             public float volumeAtBreak;     // 子の分割数を体積比で決めるのに使う
+            public float excessEnergy;      // 割れるのに使い切れずに余ったエネルギー(J)。一部が破片の運動エネルギーになる
             public Matrix4x4 worldToSolid;  // 割れた瞬間のワールド座標 → 元の物体の座標(立体テクスチャ用)
         }
 
@@ -309,10 +376,22 @@ namespace ChaosHotel.Physics.Fracture
             var material = FragmentFactory.CreateMaterial(context.settings, context.baseMaterial);
             material.Retain();
 
-            for (int i = 0; i < pieces.Count; i++)
+            // 余ったエネルギーを、衝突点に近い破片ほど多く配って弾く速度にする(全破片の取り分を先に決める必要があるのでまとめて計算)
+            int n = pieces.Count;
+            var centers = new Vector3[n];
+            var masses = new float[n];
+            var kicks = new Vector3[n];
+            for (int i = 0; i < n; i++)
+            {
+                centers[i] = MoveToNow(pieces[i].center);
+                masses[i] = FragmentFactory.FragmentMass(context.settings.density, pieces[i].volume);
+            }
+            FragmentFactory.EnergyKick(context.settings, impactNow, context.excessEnergy, centers, masses, kicks);
+
+            for (int i = 0; i < n; i++)
             {
                 var piece = pieces[i];
-                Vector3 centerNow = MoveToNow(piece.center);
+                Vector3 centerNow = centers[i];
                 var fragment = FragmentFactory.Create(new FragmentFactory.Spawn
                 {
                     settings = context.settings,
@@ -322,8 +401,9 @@ namespace ChaosHotel.Physics.Fracture
                     colliderMesh = colliders[i],
                     position = centerNow,
                     rotation = deltaRotation,
-                    impactPoint = impactNow,
                     volume = piece.volume,
+                    mass = masses[i],
+                    kick = kicks[i],
                     // 回転しながら動いてる物は場所によって速度が違うので、破片の位置での速度を引き継ぐ
                     velocity = moving ? rb.GetPointVelocity(centerNow) : Vector3.zero,
                     angularVelocity = moving ? rb.angularVelocity : Vector3.zero,
@@ -346,7 +426,7 @@ namespace ChaosHotel.Physics.Fracture
                 glassChild.fragmentMaterial = fragmentMaterial;
                 glassChild.profile = profile;
                 glassChild.isFragment = true;
-                CopyDamageSettingsTo(glassChild, 1f);
+                CopyDamageSettingsTo(glassChild, 1f, piece.volume);
                 return;
             }
 
@@ -373,22 +453,28 @@ namespace ChaosHotel.Physics.Fracture
             child.localToSolid = context.worldToSolid * Matrix4x4.Translate(piece.center);
             // 大きい破片は落ちて地面に当たった時に砕けてほしいので、生成直後の無視時間は短くする
             // (長いと、すぐ着地した破片が割れずに転がるだけになる)
-            CopyDamageSettingsTo(child, 0.15f);
+            CopyDamageSettingsTo(child, 0.15f, piece.volume);
         }
 
         // 破片に体力の設定を引き継ぎ、満タンの状態で始める。破片も同じサービスに破壊・回復を依頼する
-        void CopyDamageSettingsTo(Breakable child, float graceTime)
+        // autoHealth なら破片は自分の体積から割れるエネルギーを決め直す(小さい破片ほど少ないエネルギーで割れる)。
+        // 自然回復の速さは「満タンまでの時間」が親と同じになるよう、最大体力の比で縮める
+        void CopyDamageSettingsTo(Breakable child, float graceTime, float childVolume)
         {
             var childHealth = child.Health;
-            childHealth.maxHealth = health.maxHealth;
-            childHealth.regenPerSecond = health.regenPerSecond;
+            child.autoHealth = autoHealth;
+            child.strengthMultiplier = strengthMultiplier;
+            if (autoHealth) child.ApplyAutoHealth(childVolume);
+            else childHealth.maxHealth = health.maxHealth;
+            float ratio = health.maxHealth > 0f ? childHealth.maxHealth / health.maxHealth : 1f;
+            childHealth.regenPerSecond = health.regenPerSecond * ratio;
             childHealth.regenDelay = health.regenDelay;
             childHealth.ResetToFull();
 
             var childImpact = child.GetComponent<ImpactDamage>();
             childImpact.damageThreshold = impact.damageThreshold;
             childImpact.damageScale = impact.damageScale;
-            childImpact.instantKillImpulse = impact.instantKillImpulse;
+            childImpact.instantKillEnergy = impact.instantKillEnergy;
             childImpact.spawnGraceTime = graceTime;
 
             child.Construct(fractureService, health.Service);

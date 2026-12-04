@@ -5,11 +5,15 @@ using VContainer;
 namespace ChaosHotel.Physics.Damage
 {
     // ダメージ1回分の情報
+    // 体力の単位はエネルギー(J)。ImpactDamage は衝突で吸収したエネルギーをそのままダメージにする
     public struct DamageInfo
     {
-        public float amount;       // 減らす体力
+        public float amount;       // 減らす体力(J)
         public Vector3 point;      // ダメージを受けた位置(壊れる時の割れ始めの点などに使う)
         public GameObject source;  // ぶつかってきた物(無ければnull)
+        public float energy;       // 元になった衝突のエネルギー(J)。衝突以外のダメージは 0
+        public float overkill;     // 体力を 0 にした時の、使い切れずに余ったダメージ(J)。ApplyDamage がイベントを呼ぶ前に入れる
+                                   // 割れる物はこれで破片の数と飛ぶ勢いを決める(強く当たるほど細かく、勢いよく割れる)
     }
 
     // 体力。物・客・プレイヤーで共通に使う
@@ -17,9 +21,11 @@ namespace ChaosHotel.Physics.Damage
     //   ・減らす側: ImpactDamage(衝突)など → ApplyDamage を呼ぶ
     //   ・0になった時: Died イベントを受け取る(Breakableなら割れる)
     // 最後にダメージを受けてから regenDelay 秒たつと、毎秒 regenPerSecond ずつ自然回復する(処理はHealthServiceがまとめて行う)
+    // 単位はエネルギー(J)。割れる物(Breakable)は、素材の靭性と大きさから満タンの値を自動で決める
     [DisallowMultipleComponent]
     public class Health : MonoBehaviour
     {
+        [Tooltip("最大体力(J)。Breakable の autoHealth が有効なら、割れる時に必要なエネルギーで上書きされる")]
         public float maxHealth = 3f;
         [Tooltip("1秒あたりの自然回復量。0なら回復しない")]
         public float regenPerSecond = 0.2f;
@@ -88,6 +94,8 @@ namespace ChaosHotel.Physics.Damage
         {
             if (IsDead || info.amount <= 0f) return;
 
+            // 余り(overkill)は全てのイベントの前に入れる(Damaged を受ける HUD などからも見えるように)
+            info.overkill = Mathf.Max(0f, info.amount - Current);
             Current = Mathf.Max(0f, Current - info.amount);
             LastDamageTime = Time.time;
             Damaged?.Invoke(this, info);

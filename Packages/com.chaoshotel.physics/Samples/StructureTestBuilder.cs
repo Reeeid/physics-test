@@ -20,10 +20,11 @@ namespace ChaosHotel.Physics.Samples
         public float slabThickness = 0.25f;
         public int stories = 2;
         public bool addBalcony = true;
-        [Header("部材の体力(よっぽどの衝撃でないとダメージが入らないが、入ったら蓄積する)")]
-        public float memberDamageThreshold = 20f;
-        public float memberMaxHealth = 100f;
-        public float memberRegenPerSecond = 0.5f;
+        // 最大体力(割れるのに必要なエネルギー)は Breakable が素材の靭性と大きさから決める(autoHealth)
+        [Header("部材の体力(単位は J。小さな衝撃ではダメージが入らないが、入ったら蓄積する)")]
+        public float memberDamageThreshold = 50f;
+        [Tooltip("体力が0から満タンに戻るまでの秒数")]
+        public float memberRegenFullSeconds = 200f;
         public float memberRegenDelay = 30f;
 
         [ContextMenu("テスト用の建物を生成")]
@@ -86,8 +87,8 @@ namespace ChaosHotel.Physics.Samples
 
             // HealthとImpactDamageはBreakableのRequireComponentで自動的に付いている
             var health = go.GetComponent<Health>();
-            health.maxHealth = memberMaxHealth;
-            health.regenPerSecond = memberRegenPerSecond;
+            float breakEnergy = Breakable.ComputeBreakEnergy(breakable.Profile, size.x * size.y * size.z, breakable.strengthMultiplier);
+            health.regenPerSecond = breakEnergy / Mathf.Max(1f, memberRegenFullSeconds);
             health.regenDelay = memberRegenDelay;
             go.GetComponent<ImpactDamage>().damageThreshold = memberDamageThreshold;
 

@@ -13,8 +13,10 @@ MonoBehaviour:
   m_Name: Profile_Stone
   m_EditorClassIdentifier: ChaosHotel.Physics::ChaosHotel.Physics.Fracture.FractureMaterialProfile
   pattern: 0
-  explosionForce: 0.1
+  toughness: 800
+  kineticEfficiency: 0.05
   blastRadius: 0.1
+  maxFragmentSpeed: 20
   drag: 1
   grainStretch: 1
   jitter: 0.3

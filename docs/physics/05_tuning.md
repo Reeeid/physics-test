@@ -16,12 +16,22 @@
 
 | 項目 | 既定 | 意味 |
 |---|---|---|
-| maxHealth | 3 | 最大体力 |
-| regenPerSecond | 0.2 | 毎秒の自然回復量(0で回復しない) |
+| maxHealth | 3 | 最大体力(J)。Breakable の autoHealth が有効なら上書きされる |
+| regenPerSecond | 0.2 | 毎秒の自然回復量(J/s。0で回復しない) |
 | regenDelay | 5 | 最後のダメージから回復が始まるまでの秒数 |
-| damageThreshold | 1 | これ以下の衝撃(N·s)はノーダメージ |
-| damageScale | 1 | しきい値を超えた衝撃1あたりのダメージ |
-| instantKillImpulse | 0 | これ以上の衝撃なら一撃で0(0で無効) |
+| damageThreshold | 0.5 | これ以下の吸収エネルギー(J)はノーダメージ |
+| damageScale | 1 | しきい値を超えたエネルギー1Jあたりのダメージ |
+| instantKillEnergy | 0 | これ以上の吸収エネルギー(J)なら一撃で0(0で無効) |
+
+## Breakable(丈夫さ)
+
+| 項目 | 既定 | 意味 |
+|---|---|---|
+| autoHealth | true | 最大体力を、割れるのに必要なエネルギー `toughness × 体積^(2/3) × strengthMultiplier` にする |
+| strengthMultiplier | 1 | この物だけ丈夫さを変える倍率 |
+| fragmentCount | 6 | 一番強く割れた時の破片の数(ぎりぎりなら1/3、最低2) |
+
+サンプルの割れるエネルギーの目安: 木 30cm 箱 27J / 壁 1枚 280J、石 30cm 箱 72J / 梁 400J / 柱 765J / 床板 1100J、窓ガラス 3.6J。弾(2kg・25m/s)は 625J。
 | spawnGraceTime | 1.0 | 生成直後に衝撃を無視する秒数(再分割できる破片は0.15) |
 
 ## FractureMaterialProfile の既定値
@@ -29,8 +39,10 @@
 | | 木 | 石 | ガラス |
 |---|---|---|---|
 | 割れ方 | Voronoi | Voronoi | GlassPanel |
-| explosionForce | 3 | 0.1 | 6 |
+| toughness(J/m²) | 300 | 800 | 15 |
+| kineticEfficiency | 0.15 | 0.05 | 0.3 |
 | blastRadius | 0.5 | 0.1 | 0.8 |
+| maxFragmentSpeed | 20 | 20 | 20 |
 | drag | 0.3 | 1 | 0.2 |
 | grainStretch | 4 | 1 | 1 |
 | density | 15 | 40 | 8 |
@@ -68,7 +80,7 @@
 
 | 処理 | どこで | コスト |
 |---|---|---|
-| 衝撃の判定 | 物理コールバック | 力積の大きさを比べるだけ |
+| 衝撃の判定 | 物理コールバック(Enter のみ)+ HealthService | コールバックは足し算だけ。ダメージはぶつかった物だけ Tick で1回 |
 | ボロノイの切り出し | Burstジョブ(並列) | 主な負荷。メインスレッドは待たない |
 | Mesh作成・入れ替え | メインスレッド | 破片数 × 頂点数 |
 | 凸コライダーの生成 | `ColliderBaker`(ジョブで並列に cook) | 入れ替えのフレームでは入れるだけ。破片39個で 4.8ms → 0.2ms(メインスレッド) |

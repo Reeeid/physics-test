@@ -82,21 +82,36 @@ LifetimeScope(`builder.RegisterChaosPhysics()`)がシーンに無い場合は、
 - 見た目のメッシュの各頂点を法線の逆向きに `min(2mm, 一番短い辺×10%)` だけ動かしたメッシュを、凸コライダーにする。ぴったり噛み合った破片同士が接触判定の余白の分だけ押し合わない。
 
 ### 物理
-- 質量 = 密度 × 体積(下限0.05)。密度は元の物体のRigidbodyがあれば `mass / 体積`、無ければ素材の既定値。**割れても総重量が変わらない**。
-- **距離で急に減衰する爆発力**:
+- 質量 = 密度 × 体積(下限0.05、`FragmentFactory.FragmentMass`)。密度は元の物体のRigidbodyがあれば `mass / 体積`、無ければ素材の既定値。**割れても総重量が変わらない**。
+- **余ったエネルギーで弾く**(`FragmentFactory.EnergyKick`)。体力を 0 にした一撃の余り(excess)の一部を、破片の運動エネルギーとして配る:
   ```
-  falloff = (1 - 距離 / blastRadius)²   (0〜1にclamp)
-  AddExplosionForce(explosionForce × falloff, 衝突点, blastRadius)
+  K   = kineticEfficiency × excess              配るエネルギー(残りは音・熱・粉になったとみなす)
+  w_i = (1 − 距離_i / 半径)²  を合計1に正規化   衝突点に近い破片ほど多く受け取る
+  v_i = √(2 w_i K / m_i)                        向きは衝突点 → 破片の中心。maxFragmentSpeed で頭打ち
   ```
-  衝突点のすぐ近くの欠片だけが弾け、大きな塊は噛み合ったまま残る。支えを失った所から、重力で切り口を滑り落ちて崩れる。石は `explosionForce 0.1 / blastRadius 0.1` で、ほぼその場で崩れる。
+  半径は `max(blastRadius, 一番近い破片までの距離 × 1.5)`(誰も受け取れないことが無いように)。力ではなく速度で直接入れるので、同じエネルギーなら軽い破片ほど速く飛ぶ。
+  衝突点のすぐ近くの欠片だけが弾け、大きな塊は噛み合ったまま残る。支えを失った所から、重力で切り口を滑り落ちて崩れる。石は `kineticEfficiency 0.05 / blastRadius 0.1` で、ほぼその場で崩れる。
+  `ForceBreak` で余りを渡さなかった時(構造が支えを失った等)は弾かない。
 - 全ての破片に `Grabbable` を付ける(残骸は拾える)。
+
+## 破片の数(Breakable.FragmentCountFor)
+
+強く当たるほど細かく割れる。`fragmentCount` は「一番強く割れた時の数」。
+
+```
+x  = 余り ÷ 割れるのに必要なエネルギー(ぎりぎり割れたら 0、必要な分の倍を受けたら 1)
+数 = 最小数 × (1 + x)^1.5   を [最小数, fragmentCount] に収める。最小数 = fragmentCount の1/3(最低2)
+```
+
+余りが不明(`ForceBreak(point)` で余りを渡さない時)は `fragmentCount`。
 
 ## 再分割
 
 大きい破片はさらに割れる(`ConfigureChild`)。
 
 - 条件: `splitDepth + 1 < maxSplitDepth`(既定2 = 元の物体 → 破片 → もう1回まで)かつ一番長い辺 ≥ `minSplitSize`
-- 子の分割数 = `round(fragmentCount × √(子の体積 / 元の体積))`(2〜fragmentCount)。√をとらないと、ほとんどの破片が最低値の2に張り付く。
+- 子の分割数の上限 = `round(fragmentCount × √(子の体積 / 元の体積))`(2〜fragmentCount)。√をとらないと、ほとんどの破片が最低値の2に張り付く。
+- 子の体力: `autoHealth` なら子は計算済みの体積から割れるエネルギーを決め直す(小さい破片ほど少ないエネルギーで割れる)。自然回復の速さは、満タンまでの時間が親と同じになるよう最大体力の比で縮める。
 - ガラスの破片は `isFragment = true`。もう一度強い衝撃を受けると、新しい破片を作らず消える(細かいガラスが無限に増えない)。
 
 ## ガラス(GlassFracture)

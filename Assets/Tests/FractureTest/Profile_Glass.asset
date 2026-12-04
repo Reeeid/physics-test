@@ -13,8 +13,10 @@ MonoBehaviour:
   m_Name: Profile_Glass
   m_EditorClassIdentifier: ChaosHotel.Physics::ChaosHotel.Physics.Fracture.FractureMaterialProfile
   pattern: 1
-  explosionForce: 6
+  toughness: 15
+  kineticEfficiency: 0.3
   blastRadius: 0.8
+  maxFragmentSpeed: 20
   drag: 0.2
   grainStretch: 1
   jitter: 0.15

@@ -13,8 +13,10 @@ MonoBehaviour:
   m_Name: Profile_Wood
   m_EditorClassIdentifier: ChaosHotel.Physics::ChaosHotel.Physics.Fracture.FractureMaterialProfile
   pattern: 0
-  explosionForce: 3
+  toughness: 300
+  kineticEfficiency: 0.15
   blastRadius: 0.5
+  maxFragmentSpeed: 20
   drag: 0.3
   grainStretch: 4
   jitter: 0.2

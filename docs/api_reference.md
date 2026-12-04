@@ -45,13 +45,15 @@
 ### struct DamageInfo
 | フィールド | 型 | 意味 |
 |---|---|---|
-| amount | float | 減らす体力 |
+| amount | float | 減らす体力(J) |
 | point | Vector3 | ダメージを受けた位置(割れ始めの点に使う) |
 | source | GameObject | ぶつかってきた物(null 可) |
+| energy | float | 元になった衝突の吸収エネルギー(J)。衝突以外は 0 |
+| overkill | float | 体力を 0 にした時の余り(J)。`ApplyDamage` がイベントを出す前に入れる |
 
 ### Health : MonoBehaviour  `[DisallowMultipleComponent]`
 物・客・プレイヤー共通の体力。
-- [Inspector] `maxHealth`(3)、`regenPerSecond`(0.2)、`regenDelay`(5秒)
+- [Inspector] `maxHealth`(3 J。Breakable の autoHealth なら上書き)、`regenPerSecond`(0.2 J/s)、`regenDelay`(5秒)
 - プロパティ: `Current`、`Ratio`、`IsDead`、`LastDamageTime`、`Service`(HealthService)
 - イベント: `Damaged(Health, DamageInfo)`、`Died(Health, DamageInfo)`、static `AnyDamaged(Health, DamageInfo)`(どの Health でも。Play の開始時に購読を空にする)
 - `[Inject] Construct(HealthService)`。渡されていなければ Start で `ChaosPhysicsServices.Health` から拾う
@@ -60,12 +62,14 @@
 - `ResetToFull()`: 全回復して生き返らせる(maxHealth を変えた後や、日の切り替わりに)
 
 ### ImpactDamage : MonoBehaviour  `[RequireComponent(Health)]`
-衝突の力積を体力のダメージに変える。`OnCollisionEnter` / `OnCollisionStay` で判定する(Stay では自分の重さの分を差し引く)。
-- [Inspector] `damageThreshold`(1 N·s)、`damageScale`(1)、`instantKillImpulse`(0 = 無効)、`spawnGraceTime`(1秒)
+衝突で吸収したエネルギー E = J²/(2μ) を体力のダメージに変える。`OnCollisionEnter` だけで判定し、足し算して HealthService に積む(Tick でまとめて1回)。
+- [Inspector] `damageThreshold`(0.5 J)、`damageScale`(1)、`instantKillEnergy`(0 = 無効。旧 `instantKillImpulse` の値を引き継ぐ)、`spawnGraceTime`(1秒)
+- `internal ResolvePending()`: たまった衝突を1回のダメージにする(HealthService が呼ぶ)
 
 ### HealthService  [Service]
-自然回復。体力が減っている Health だけを集合で持ち、毎フレーム回復させる。
+衝突ダメージの後計算と自然回復。Tick で、このフレームにぶつかった ImpactDamage を1回ずつ解決してから、体力が減っている Health だけを回復させる。
 - `Track(Health)` / `Untrack(Health)`: Health が自分で呼ぶ
+- `internal QueueImpact(ImpactDamage)`: ImpactDamage がそのフレーム最初の衝突で呼ぶ
 - `RegeneratingCount`
 
 ---
@@ -76,12 +80,14 @@
 体力が 0 になったら破片に分解する。
 - [Inspector]
   - `fragmentMaterial`(Wood / Glass / Stone)、`profile`(null なら素材の既定値)
-  - `fragmentCount`(6)、`maxSplitDepth`(2)、`minSplitSize`(0.5)、`minFragmentVolume`(0.001)
+  - `fragmentCount`(6。一番強く割れた時の数)、`maxSplitDepth`(2)、`minSplitSize`(0.5)、`minFragmentVolume`(0.001)
+  - `autoHealth`(true)、`strengthMultiplier`(1)
   - `isFragment`(ガラスの破片用。割れると消えるだけ)
   - `splitDepth`(非表示)
-- プロパティ: `IsBroken`、`Profile`、`Health`
+- プロパティ: `IsBroken`、`Profile`、`Health`、`BreakEnergy`(割れるのに必要なエネルギー = 最大体力)
+- `static ComputeBreakEnergy(FractureMaterialProfile, float volume, float multiplier = 1)`: `toughness × volume^(2/3) × multiplier`
 - `[Inject] Construct(FractureService, HealthService)`。FractureService が渡されていなければ、Start と割れる時に `ChaosPhysicsServices.Fracture` から拾う
-- `ForceBreak(Vector3 worldPoint)`: 体力に関係なく割る(FractureService の順番待ちに入る)
+- `ForceBreak(Vector3 worldPoint, float excessEnergy = -1)`: 体力に関係なく割る(FractureService の順番待ちに入る)。余りを渡すと破片の数と弾く速さに使う。省略なら `fragmentCount` で弾かない
 - `internal BeginBreak()`: FractureService から呼ばれ、割れる処理を始める
 - `internal StepBreak()` → `StepResult`(`Waiting` / `Progressed` / `Finished`): 割れる処理を1段階進める(計算中 → 下ごしらえ → 入れ替え)。FractureService が時間の予算内で呼ぶ。サービスが無いシーンでは自分のコルーチンが毎フレーム呼ぶ
 - `internal hasSolidFrame` / `localToSolid`: 立体テクスチャの座標の基準(破片には親が設定する)
@@ -98,7 +104,7 @@
 ### FractureMaterialProfile : ScriptableObject
 メニュー Create > Chaos Hotel > Fracture Material Profile。
 - `enum BreakPattern { Voronoi, GlassPanel }`
-- [Inspector] `pattern`、`explosionForce`、`blastRadius`、`drag`、`grainStretch`、`jitter`、`density`、`fallbackColor`、`transparent`、`interiorMaterial`(切り口のマテリアル。空なら外側と同じ)
+- [Inspector] `pattern`、`toughness`(J/m²)、`kineticEfficiency`(0〜1)、`blastRadius`、`maxFragmentSpeed`、`drag`、`grainStretch`、`jitter`、`density`、`fallbackColor`、`transparent`、`interiorMaterial`(切り口のマテリアル。空なら外側と同じ)
 - `static GetDefault(Breakable.FragmentMaterial)`: コード内で作る既定値(木 / 石 / ガラス)。Play の開始時に作り直す
 - `ToSettings()` → `FractureSettings`(1回の破壊で使う値のコピー)
 
@@ -136,7 +142,9 @@
 - `Schedule(IReadOnlyList<Mesh>, out NativeArray<EntityId> ids)` → `JobHandle`(完了後に ids を Dispose する)
 
 ### FragmentFactory(static)
-- `struct Spawn`: settings / material(SharedMaterial)/ interiorMaterial / mesh / colliderMesh(cook 済み)/ position / rotation / impactPoint / volume / velocity / angularVelocity
+- `struct Spawn`: settings / material(SharedMaterial)/ interiorMaterial / mesh / colliderMesh(cook 済み)/ position / rotation / volume / mass / velocity / angularVelocity / kick(割れた時に弾かれる速度)
+- `FragmentMass(density, volume)`: 密度 × 体積(下限 0.05)
+- `EnergyKick(settings, impactPoint, excessEnergy, centers, masses, kicks)`: 余ったエネルギーの `kineticEfficiency` 倍を、衝突点に近い破片ほど多く配って速度にする
 - `CreateMaterial(FractureSettings, Material base)` → `SharedMaterial`(1回の破壊で1つ)
 - `Create(Spawn)` → `GameObject`(MeshFilter / Renderer / 凸 MeshCollider / Rigidbody / Grabbable / FragmentResources)
 

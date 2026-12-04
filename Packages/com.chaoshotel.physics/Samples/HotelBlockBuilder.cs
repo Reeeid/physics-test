@@ -34,13 +34,17 @@ namespace ChaosHotel.Physics.Samples
         public float slabThickness = 0.18f;
         public float wallThickness = 0.15f;
 
-        [Header("体力")]
-        public float frameDamageThreshold = 20f; // 柱・梁・床: よっぽどの衝撃でないとダメージが入らないが、蓄積する
-        public float frameMaxHealth = 100f;
-        public float wallDamageThreshold = 6f;
-        public float wallMaxHealth = 30f;
-        public float glassDamageThreshold = 1.5f;
-        public float glassMaxHealth = 2f;
+        // 体力(割れるのに必要なエネルギー)は Breakable が素材の靭性と部材の大きさから決める(autoHealth)。
+        // ここで決めるのは「1回の衝突でこれ以下はノーダメージ」のしきい値(J)と、自然回復の速さだけ
+        [Header("体力(単位は J)")]
+        [Tooltip("柱・梁・床: 小さな衝撃ではダメージが入らないが、入ったら蓄積する")]
+        public float frameDamageThreshold = 50f;
+        public float wallDamageThreshold = 20f;
+        public float glassDamageThreshold = 2f;
+        [Tooltip("ガラスはこのエネルギー以上の衝突で一撃で割れる")]
+        public float glassInstantKillEnergy = 10f;
+        [Tooltip("体力が0から満タンに戻るまでの秒数")]
+        public float regenFullSeconds = 200f;
 
         const float WallTopGap = 0.05f; // 壁と上の梁の隙間(梁を支えない間仕切りにする。構造の接触判定3cmより大きく)
         const float BeamGap = 0.04f;    // 隣り合う梁の隙間(つながらないように。構造の接触判定3cmより大きく)
@@ -121,20 +125,20 @@ namespace ChaosHotel.Physics.Samples
 
             Wall(parent, name + "_Sill", basePos + Vector3.up * (sill * 0.5f), Size(sill, wallThickness));
             var glass = Create(parent, name + "_Glass", basePos + Vector3.up * (sill + glassH * 0.5f), Size(glassH, 0.04f),
-                Breakable.FragmentMaterial.Glass, glassMat, 8, glassDamageThreshold, glassMaxHealth);
-            glass.GetComponent<ImpactDamage>().instantKillImpulse = 6f; // 強く当たれば一撃で割れる
+                Breakable.FragmentMaterial.Glass, glassMat, 8, glassDamageThreshold);
+            glass.GetComponent<ImpactDamage>().instantKillEnergy = glassInstantKillEnergy; // 強く当たれば一撃で割れる
             if (header > 0.05f)
                 Wall(parent, name + "_Header", basePos + Vector3.up * (sill + glassH + header * 0.5f), Size(header, wallThickness));
         }
 
         GameObject Frame(Transform parent, string name, Vector3 pos, Vector3 size) =>
-            Create(parent, name, pos, size, Breakable.FragmentMaterial.Stone, concreteMat, 10, frameDamageThreshold, frameMaxHealth);
+            Create(parent, name, pos, size, Breakable.FragmentMaterial.Stone, concreteMat, 10, frameDamageThreshold);
 
         void Wall(Transform parent, string name, Vector3 pos, Vector3 size) =>
-            Create(parent, name, pos, size, Breakable.FragmentMaterial.Wood, woodMat, 6, wallDamageThreshold, wallMaxHealth);
+            Create(parent, name, pos, size, Breakable.FragmentMaterial.Wood, woodMat, 6, wallDamageThreshold);
 
         GameObject Create(Transform parent, string name, Vector3 localPos, Vector3 size, Breakable.FragmentMaterial material,
-            Material renderMat, int fragments, float threshold, float maxHealth)
+            Material renderMat, int fragments, float threshold)
         {
             var go = GameObject.CreatePrimitive(PrimitiveType.Cube);
             go.name = name;
@@ -147,9 +151,10 @@ namespace ChaosHotel.Physics.Samples
             breakable.fragmentMaterial = material;
             breakable.fragmentCount = fragments;
 
+            // 最大体力は実行時に Breakable が決めるので、回復の速さだけ同じ式で先に求めておく(regenFullSeconds で全快)
             var health = go.GetComponent<Health>();
-            health.maxHealth = maxHealth;
-            health.regenPerSecond = maxHealth * 0.005f; // 200秒ほどで全快するゆっくりした回復
+            float breakEnergy = Breakable.ComputeBreakEnergy(breakable.Profile, size.x * size.y * size.z, breakable.strengthMultiplier);
+            health.regenPerSecond = breakEnergy / Mathf.Max(1f, regenFullSeconds);
             health.regenDelay = 30f;
             go.GetComponent<ImpactDamage>().damageThreshold = threshold;
 

@@ -173,20 +173,16 @@ public static class FractureTestSceneBuilder
             breakable.profile = profile;
             breakable.fragmentCount = item.fragments;
 
-            // 固定の物(壁・柱)は少し丈夫にする(弾1発では壊れるが、軽くぶつけた程度では壊れない)
-            var health = go.GetComponent<Health>();
+            // 体力(割れるのに必要なエネルギー)は実行時に Breakable が素材の靭性と大きさから決める(autoHealth)。
+            // ここではノーダメージのしきい値(J)だけ決める。固定の物(壁・柱)はプレイヤーが軽くぶつかった程度では削れないようにする
             var impact = go.GetComponent<ImpactDamage>();
-            if (!item.dynamic)
-            {
-                health.maxHealth = 30f;
-                impact.damageThreshold = 6f;
-            }
+            impact.damageThreshold = item.dynamic ? 0.5f : 20f;
             if (profile.pattern == FractureMaterialProfile.BreakPattern.GlassPanel)
             {
-                health.maxHealth = 2f;
-                impact.damageThreshold = 1.5f;
-                impact.instantKillImpulse = 6f;
+                impact.damageThreshold = 2f;
+                impact.instantKillEnergy = 10f;
             }
+            float breakEnergy = Breakable.ComputeBreakEnergy(profile, item.size.x * item.size.y * item.size.z);
 
             if (item.dynamic)
             {
@@ -197,7 +193,7 @@ public static class FractureTestSceneBuilder
 
             string kind = item.dynamic ? $"rigidbody {go.GetComponent<Rigidbody>().mass:0.#}kg" : "static";
             Label(row, new Vector3(x, item.size.y + 0.45f, 0f),
-                $"{material}\n{item.shape} {sizeText}\n{kind}  frag {item.fragments}\nHP {health.maxHealth:0.#}  thr {impact.damageThreshold:0.#}");
+                $"{material}\n{item.shape} {sizeText}\n{kind}  frag ≤{item.fragments}\nbreak {breakEnergy:0.#}J  thr {impact.damageThreshold:0.#}J");
 
             x += item.size.x * 0.5f + spacing;
         }
