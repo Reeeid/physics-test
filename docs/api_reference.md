@@ -12,7 +12,9 @@
 | `Runtime/Structure/` | ChaosHotel.Physics | `ChaosHotel.Physics.Structure` |
 | `Runtime/Grab/` | ChaosHotel.Physics | `ChaosHotel.Physics.Grab` |
 | `Editor/` | ChaosHotel.Physics.Editor(Editor のみ) | `ChaosHotel.Physics.Editor` |
+| `Runtime/Grab/InputSystem/` | ChaosHotel.Physics.InputSystem(Input System がある時だけ) | `ChaosHotel.Physics.Grab` |
 | `Samples/` | ChaosHotel.Physics.Samples | `ChaosHotel.Physics.Samples` |
+| `Tests/Editor/` | ChaosHotel.Physics.Tests(Editor のみ。EditMode テスト) | `ChaosHotel.Physics.Tests` |
 
 ### 公開範囲
 パッケージの外(友人のプロジェクト・ゲーム側)から使えるのは、部品として付けるコンポーネント・設定・サービスだけ。破壊の計算や構造グラフなどの内部の部品は `internal`(`Runtime/AssemblyInfo.cs` の `InternalsVisibleTo` で、パッケージの Editor・Samples・Tests からは使える)。下の見出しに **(internal)** と付けたものは内部。
@@ -261,6 +263,7 @@
 
 ### Grabber : MonoBehaviour  `[DisallowMultipleComponent]`
 Main Camera に1つだけ付ける(Camera が無い GameObject では警告を出して無効になる)。
+- `static DefaultInput`(`System.Type`): 入力のコンポーネントが付いていない時に Awake で自動で付ける型。Input System があれば `GrabberMouseInput` が起動時に自分を登録する。null なら何も付けない
 - [Inspector]
   - `grabDistance`(4)、`holdDistance`(1.5)
   - `positionSpring`(60 /s²)、`dampingRatio`(1)、`maxGrabForce`(300N)
@@ -274,6 +277,7 @@ Main Camera に1つだけ付ける(Camera が無い GameObject では警告を�
 - Awake で `GrabberMouseInput` が無ければ自動で付ける(入力を分ける前のシーンもそのまま動くように)
 
 ### GrabberMouseInput : MonoBehaviour  `[RequireComponent(Grabber)]` `[DisallowMultipleComponent]`
+asmdef `ChaosHotel.Physics.InputSystem`(`Runtime/Grab/InputSystem/`。Input System が入っている時だけ読み込まれる)。
 Grabber のマウス入力。左クリックを押したら `TryGrab()`、離したら `Release()`。Grabber が無効な時・マウスが無い時は何もしない。別の入力を使う時は、これを無効にしておく(無効でも付いていれば自動では足されない)
 
 ### Grabbable : MonoBehaviour  `[RequireComponent(Rigidbody)]`

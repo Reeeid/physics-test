@@ -14,11 +14,12 @@
 - Unity 6000.4 以降
 - URP 推奨(破片・サンプルのマテリアルは URP/Lit で作る。URP が無い時は Standard などに切り替わるが、見た目は確認していない)
 - VContainer 1.19.0(下の手順で入れる)
-- Burst / Collections / Mathematics / Input System(このパッケージの依存として自動で入る)
+- Burst / Collections / Mathematics(このパッケージの依存として自動で入る)
+- Input System(任意。入っていれば、左クリックで掴む `GrabberMouseInput` が使える。無ければ自分の入力から `Grabber` を呼ぶ)
 - プロジェクトの設定(既定の手触りはこの値で調整してある)
   - Project Settings > Physics > Gravity の Y を **-6**
   - Project Settings > Physics > **Default Max Depenetration Velocity を 3**
-  - Project Settings > Player > Active Input Handling に **Input System** を含める
+  - (Input System を使うなら)Project Settings > Player > Active Input Handling に **Input System** を含める
 
 ## 導入手順
 
@@ -100,21 +101,42 @@ MeshFilter / MeshRenderer / Collider の付いた物に `Breakable` を付けま
 
 Main Camera(Camera の付いた GameObject)に `Grabber` を1つだけ付けます。
 
-- 左クリックを押している間、正面の物を掴む(入力は `GrabberMouseInput`。付いていなければ `Grabber` が自動で付ける)
+- 左クリックを押している間、正面の物を掴む(入力は `GrabberMouseInput`。Input System がある時だけ使え、付いていなければ `Grabber` が自動で付ける)
 - 掴めるのは `Grabbable` の付いた Rigidbody(20kg 以下)と、引き抜ける建物の部材
-- 別の入力で操作したい時は、`GrabberMouseInput` を無効にして、自分の入力から `Grabber.UpdateAim()`(毎フレーム)/ `TryGrab()` / `Release()` を呼ぶ
+- 別の入力で操作したい時は、`GrabberMouseInput` を無効にして、自分の入力から `Grabber.UpdateAim()`(毎フレーム)/ `TryGrab()` / `Release()` を呼ぶ。自分の入力を自動で付けさせたい時は、シーンの読み込みより前に `Grabber.DefaultInput = typeof(自分の入力)` を入れる
+
+### 5. ゲーム側で反応する: イベント
+
+- `Breakable.Broken` / `Breakable.AnyBroken`: 割れた・欠けた時(`BreakInfo` に衝突点・余ったエネルギー・素材・生成した破片と残った塊)
+- `Health.Damaged` / `Died` / `Health.AnyDamaged`: ダメージを受けた・体力が 0 になった時
+- `StructuralMember.SupportLost` / `Detached`(と `AnySupportLost` / `AnyDetached`): 部材が支えを失った(きしみ始めた)・落ち始めた時
+- `StructureService.SupportLost`: 1回の計算で支えを失った部材をまとめて(連鎖崩壊の規模)
+
+```csharp
+Breakable.AnyBroken += (breakable, info) =>
+{
+    if (info.Chipped) PlayChipSound(info.impactPoint);
+    else PlayShatterSound(info.impactPoint, info.excessEnergy);
+};
+```
+
+`Any～` の static イベントは Play の開始時に空になります(ドメインをリロードしない設定でも、前回の購読が残らないように)。
 
 ## フォルダ構成
 
 ```
 Runtime/                ChaosHotel.Physics(asmdef)
-  ChaosPhysicsContainerBuilderExtensions.cs   RegisterChaosPhysics()
+  ChaosPhysicsContainerBuilderExtensions.cs   RegisterChaosPhysics(settings)
   ChaosPhysicsServices.cs                     サービスの static な参照
+  ChaosPhysicsSettings.cs                     全体の調整値(ScriptableObject)
+  AssemblyInfo.cs                             内部の部品は internal(Editor / Samples / Tests にだけ見せる)
   Fracture/   Breakable、ボロノイ + Burst ジョブ、ガラス、破片の生成と破棄、FractureShaders
   Health/     Health、ImpactDamage、HealthService(名前空間は ChaosHotel.Physics.Damage)
   Structure/  StructuralMember、StructureGraph、StructureService
-  Grab/       Grabber、GrabberMouseInput、Grabbable
+  Grab/       Grabber、Grabbable
+    InputSystem/  ChaosHotel.Physics.InputSystem(asmdef。Input System がある時だけ)GrabberMouseInput
 Editor/                 ChaosHotel.Physics.Editor(asmdef)  構造のつながり表示
+Tests/Editor/           ChaosHotel.Physics.Tests(asmdef)   EditMode テスト(Window > General > Test Runner)
 Samples/                ChaosHotel.Physics.Samples(asmdef) サンプルの建物を生成するコンポーネント
 ```
 

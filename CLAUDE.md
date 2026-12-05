@@ -24,8 +24,10 @@ Packages/com.chaoshotel.physics/   友人に渡せる UPM の埋め込みパッ�
     Fracture/  破壊(Breakable, FractureService, ボロノイ + Burst ジョブ, 欠ける・穴・折れる, ガラス, 破片の生成と破棄, FractureShaders)  名前空間 ChaosHotel.Physics.Fracture
     Health/    体力(Health, ImpactDamage, HealthService)                                                          名前空間 ChaosHotel.Physics.Damage
     Structure/ 建物の構造(StructuralMember, StructureGraph, StructureService)                                      名前空間 ChaosHotel.Physics.Structure
-    Grab/      掴む(Grabber, GrabberMouseInput, Grabbable)                                                         名前空間 ChaosHotel.Physics.Grab
+    Grab/      掴む(Grabber, Grabbable)                                                                            名前空間 ChaosHotel.Physics.Grab
+      InputSystem/  asmdef ChaosHotel.Physics.InputSystem  GrabberMouseInput(Input System がある時だけ読み込まれる)
   Editor/      asmdef ChaosHotel.Physics.Editor  StructurePreview(構造のつながり表示)
+  Tests/Editor/ asmdef ChaosHotel.Physics.Tests  EditMode テスト(繰り返し欠けさせても形が閉じているか など)
   Samples/     asmdef ChaosHotel.Physics.Samples HotelBlockBuilder, StructureTestBuilder(サンプルの建物の生成)
 Assets/script/  asmdef ChaosHotel.Game(ゲーム側。名前空間なし)
   PlayerController.cs, CameraLook.cs, Crosshair.cs, TestShooter.cs, PlayerProjectile.cs, GameLifetimeScope.cs

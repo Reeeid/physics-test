@@ -1,0 +1,25 @@
+{
+    "name": "ChaosHotel.Physics.InputSystem",
+    "rootNamespace": "ChaosHotel.Physics.Grab",
+    "references": [
+        "ChaosHotel.Physics",
+        "Unity.InputSystem"
+    ],
+    "includePlatforms": [],
+    "excludePlatforms": [],
+    "allowUnsafeCode": false,
+    "overrideReferences": false,
+    "precompiledReferences": [],
+    "autoReferenced": true,
+    "defineConstraints": [
+        "CHAOS_HOTEL_INPUT_SYSTEM"
+    ],
+    "versionDefines": [
+        {
+            "name": "com.unity.inputsystem",
+            "expression": "1.0.0",
+            "define": "CHAOS_HOTEL_INPUT_SYSTEM"
+        }
+    ],
+    "noEngineReferences": false
+}

@@ -5,6 +5,7 @@
         "ChaosHotel.Game",
         "ChaosHotel.Physics",
         "ChaosHotel.Physics.Samples",
+        "ChaosHotel.Physics.InputSystem",
         "VContainer"
     ],
     "includePlatforms": [

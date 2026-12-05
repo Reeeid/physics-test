@@ -19,6 +19,11 @@ namespace ChaosHotel.Physics.Grab
     [DisallowMultipleComponent]
     public class Grabber : MonoBehaviour
     {
+        // 入力のコンポーネントが付いていない Grabber に、Awake で自動で付ける入力の型(MonoBehaviour)
+        // 既定は GrabberMouseInput(Input System がある時だけ、そのアセンブリが起動時に登録する)。null なら何も付けない
+        // ゲーム側の入力を既定にしたい時は、シーンの読み込みより前(RuntimeInitializeOnLoadMethod の BeforeSceneLoad など)に入れる
+        public static System.Type DefaultInput;
+
         public float grabDistance = 4f;      // どこまで届くか(掴める最大距離)
         public float holdDistance = 1.5f;    // 掴んだ物をカメラの前方どのくらいの距離で持つか
         [Tooltip("引き寄せの硬さ(1/s²)。質量に関係なく同じ速さで追従する")]
@@ -68,8 +73,9 @@ namespace ChaosHotel.Physics.Grab
             // 入力を Grabber から分ける前に作ったシーン(Main Camera に Grabber だけが付いている)を、
             // シーンを開き直して保存しなくても今まで通り左クリックで掴めるようにするため。
             // 別の入力を使いたい時は、GrabberMouseInput を付けた上で無効(enabled = false)にしておけば、ここでは付け足さない
-            if (GetComponent<GrabberMouseInput>() == null)
-                gameObject.AddComponent<GrabberMouseInput>();
+            // (付けるのは DefaultInput。Input System があれば GrabberMouseInput が起動時に自分を登録する。無ければ何も付けない)
+            if (DefaultInput != null && GetComponent(DefaultInput) == null)
+                gameObject.AddComponent(DefaultInput);
         }
 
         void Start()

@@ -5,8 +5,7 @@
         "VContainer",
         "Unity.Burst",
         "Unity.Collections",
-        "Unity.Mathematics",
-        "Unity.InputSystem"
+        "Unity.Mathematics"
     ],
     "includePlatforms": [],
     "excludePlatforms": [],
