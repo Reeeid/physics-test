@@ -93,7 +93,9 @@ public class TestShooter : MonoBehaviour
         var bodies = new System.Collections.Generic.Dictionary<Rigidbody, (float energy, Vector3 dir)>();
         foreach (var col in UnityEngine.Physics.OverlapSphere(center, bomb.radius))
         {
-            Vector3 point = col.ClosestPoint(center);
+            // ClosestPoint は箱・球・カプセル・凸の MeshCollider でしか使えない(へこんだ MeshCollider や Terrain は外枠の箱で代用)
+            bool exact = col is BoxCollider || col is SphereCollider || col is CapsuleCollider || (col is MeshCollider mc && mc.convex);
+            Vector3 point = exact ? col.ClosestPoint(center) : col.bounds.ClosestPoint(center);
             float distance = Vector3.Distance(point, center);
             float falloff = Mathf.Clamp01(1f - distance / bomb.radius);
             float energy = bomb.energy * falloff * falloff;
