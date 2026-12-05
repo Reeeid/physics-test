@@ -43,6 +43,7 @@
 | 割れ方 | Voronoi | Voronoi | GlassPanel |
 | toughness(J/m²) | 300 | 800 | 15 |
 | kineticEfficiency | 0.15 | 0.05 | 0.3 |
+| momentumTransfer | 0.5 | 0.5 | 0.5 |
 | blastRadius | 0.5 | 0.1 | 0.8 |
 | maxFragmentSpeed | 20 | 20 | 20 |
 | chipping | true | true | false |

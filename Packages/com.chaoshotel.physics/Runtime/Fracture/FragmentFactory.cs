@@ -90,9 +90,59 @@ namespace ChaosHotel.Physics.Fracture
             float energy = settings.kineticEfficiency * excessEnergy;
             if (energy <= 0f || n == 0) return;
 
+            var weights = ImpactWeights(settings, impactPoint, centers);
+            if (weights == null) return;
+
+            for (int i = 0; i < n; i++)
+            {
+                if (weights[i] <= 0f) continue;
+                float speed = Mathf.Sqrt(2f * energy * weights[i] / masses[i]);
+                speed = Mathf.Min(speed, settings.maxFragmentSpeed);
+                Vector3 dir = centers[i] - impactPoint;
+                // 衝突点がちょうど中心だった時は向きが決まらないので、ランダムな向きにする
+                dir = dir.sqrMagnitude > 1e-8f ? dir.normalized : Random.onUnitSphere;
+                kicks[i] = dir * speed;
+            }
+        }
+
+        // ぶつかってきた物の運動量(力積 J)の一部を破片に渡し、当たった向きに押し出す速度を kicks に足す
+        //
+        //   渡す運動量  P = momentumTransfer × J
+        //   破片 i の取り分 w_i は EnergyKick と同じ(衝突点に近いほど多い)
+        //   速度        Δv_i = w_i P / m_i   (運動量の収支が合う)。足した後の速さを maxFragmentSpeed で頭打ち
+        //
+        // 止まっていた物(壁・柱など)だけに使う。動いていた物は物理エンジンが衝突の力積をすでに本体に与えていて、
+        // 破片はその速度を引き継ぐので、ここでも足すと二重になる
+        // なぜ必要か: EnergyKick は衝突点から放射状に弾くだけなので、石のように弾く力が小さい素材では、
+        // 穴の中で外れた欠片が周りの塊に挟まったまま止まってしまう。弾が押し込んだ向きの運動量を渡すと、欠片は向こう側へ抜ける
+        // minRadius: 配る範囲の最小の半径。欠ける壊れ方では、外れた範囲(種を置いた、欠ける半径の1.5倍の球)全体に配る
+        //   (石の blastRadius 0.1m のままだと、衝突点のすぐ近くの1〜2個しか押されず、他の欠片は挟まったまま残る)
+        public static void MomentumKick(FractureSettings settings, Vector3 impactPoint, Vector3 impulse,
+            Vector3[] centers, float[] masses, Vector3[] kicks, float minRadius = 0f)
+        {
+            int n = centers.Length;
+            Vector3 momentum = settings.momentumTransfer * impulse;
+            if (momentum.sqrMagnitude <= 1e-8f || n == 0) return;
+
+            var weights = ImpactWeights(settings, impactPoint, centers, minRadius);
+            if (weights == null) return;
+
+            for (int i = 0; i < n; i++)
+            {
+                if (weights[i] <= 0f) continue;
+                kicks[i] = Vector3.ClampMagnitude(kicks[i] + momentum * (weights[i] / masses[i]), settings.maxFragmentSpeed);
+            }
+        }
+
+        // 衝突点に近い破片ほど大きい取り分(合計 1)。半径(blastRadius)の外の破片は 0
+        //   w_i = (1 − 距離_i / 半径)² を正規化。半径の中に1つも無いと誰も受け取れないので、半径は「一番近い破片までの距離の1.5倍」以上
+        // 誰も受け取れない時は null
+        static float[] ImpactWeights(FractureSettings settings, Vector3 impactPoint, Vector3[] centers, float minRadius = 0f)
+        {
+            int n = centers.Length;
             float nearest = float.MaxValue;
             for (int i = 0; i < n; i++) nearest = Mathf.Min(nearest, Vector3.Distance(centers[i], impactPoint));
-            float radius = Mathf.Max(settings.blastRadius, nearest * 1.5f);
+            float radius = Mathf.Max(Mathf.Max(settings.blastRadius, minRadius), nearest * 1.5f);
 
             float totalWeight = 0f;
             var weights = new float[n];
@@ -102,18 +152,9 @@ namespace ChaosHotel.Physics.Fracture
                 weights[i] = f * f;
                 totalWeight += weights[i];
             }
-            if (totalWeight <= 0f) return;
-
-            for (int i = 0; i < n; i++)
-            {
-                if (weights[i] <= 0f) continue;
-                float speed = Mathf.Sqrt(2f * energy * weights[i] / totalWeight / masses[i]);
-                speed = Mathf.Min(speed, settings.maxFragmentSpeed);
-                Vector3 dir = centers[i] - impactPoint;
-                // 衝突点がちょうど中心だった時は向きが決まらないので、ランダムな向きにする
-                dir = dir.sqrMagnitude > 1e-8f ? dir.normalized : Random.onUnitSphere;
-                kicks[i] = dir * speed;
-            }
+            if (totalWeight <= 0f) return null;
+            for (int i = 0; i < n; i++) weights[i] /= totalWeight;
+            return weights;
         }
 
         public static GameObject Create(Spawn spawn)

@@ -40,6 +40,7 @@ namespace ChaosHotel.Physics.Damage
 
         // まだダメージにしていない、このフレームの衝突(後計算)
         float pendingEnergy;      // 合計
+        Vector3 pendingImpulse;   // 力積の合計(自分が押される向き)
         float strongestEnergy;    // 一番強かった衝突(割れ始めの点と相手はこれにする)
         Vector3 strongestPoint;
         GameObject strongestSource;
@@ -63,6 +64,7 @@ namespace ChaosHotel.Physics.Damage
             if (energy <= damageThreshold) return;
 
             pendingEnergy += energy;
+            pendingImpulse += ImpulseOnSelf(collision);
             if (energy > strongestEnergy)
             {
                 strongestEnergy = energy;
@@ -95,6 +97,17 @@ namespace ChaosHotel.Physics.Damage
             return 0.5f * j * j * invSum;          // 1/μ = 1/m₁ + 1/m₂
         }
 
+        // 自分が受けた力積を、自分が押される向きにそろえて返す
+        // collision.impulse の向き(どちらの物から見た値か)は決まっていないので、接触点から自分の中心へ向かう向きに合わせる
+        // (相手に押されて受ける力積は、自分の中へ向かう。薄い壁でも中心は表面の奥にあるので向きを取り違えない)
+        static Vector3 ImpulseOnSelf(Collision collision)
+        {
+            var contact = collision.GetContact(0);
+            Vector3 j = collision.impulse;
+            Vector3 inward = contact.thisCollider.bounds.center - contact.point;
+            return Vector3.Dot(j, inward) < 0f ? -j : j;
+        }
+
         static float InverseMass(Rigidbody rb) => rb != null && !rb.isKinematic && rb.mass > 0f ? 1f / rb.mass : 0f;
 
         // HealthService が Tick で呼ぶ(サービスが無ければ衝突のその場で呼ぶ)。たまった衝突を1回のダメージにする
@@ -102,7 +115,9 @@ namespace ChaosHotel.Physics.Damage
         {
             queued = false;
             float energy = pendingEnergy;
+            Vector3 impulse = pendingImpulse;
             pendingEnergy = 0f;
+            pendingImpulse = Vector3.zero;
             strongestEnergy = 0f;
             if (energy <= 0f || health.IsDead) return;
 
@@ -116,6 +131,7 @@ namespace ChaosHotel.Physics.Damage
                 point = strongestPoint,
                 source = strongestSource,
                 energy = energy,
+                impulse = impulse,
             });
             strongestSource = null;
         }

@@ -12,6 +12,8 @@ namespace ChaosHotel.Physics.Damage
         public Vector3 point;      // ダメージを受けた位置(壊れる時の割れ始めの点などに使う)
         public GameObject source;  // ぶつかってきた物(無ければnull)
         public float energy;       // 元になった衝突のエネルギー(J)。衝突以外のダメージは 0
+        public Vector3 impulse;    // 元になった衝突の力積(N·s)。ダメージを受けた物が押される向き(相手から自分の中へ)。衝突以外は zero
+                                   // 割れる物は、止まっていた物(壁・柱)の欠けた破片をこの向きに押し出すのに使う(弾が押し込んだ分だけ抜けていく)
         public float overkill;     // 体力を 0 にした時の、使い切れずに余ったダメージ(J)。ApplyDamage がイベントを呼ぶ前に入れる
                                    // 割れる物はこれで破片の数と飛ぶ勢いを決める(強く当たるほど細かく、勢いよく割れる)
     }

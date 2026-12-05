@@ -48,6 +48,7 @@
 | amount | float | 減らす体力(J) |
 | point | Vector3 | ダメージを受けた位置(割れ始めの点に使う) |
 | source | GameObject | ぶつかってきた物(null 可) |
+| impulse | Vector3 | 元になった衝突の力積(N·s)。ダメージを受けた物が押される向き。衝突以外は zero |
 | energy | float | 元になった衝突の吸収エネルギー(J)。衝突以外は 0 |
 | overkill | float | 体力を 0 にした時の余り(J)。`ApplyDamage` がイベントを出す前に入れる |
 
@@ -87,7 +88,7 @@
 - プロパティ: `IsBroken`、`Profile`、`Health`、`BreakEnergy`(割れるのに必要なエネルギー = 最大体力)
 - `static ComputeBreakEnergy(FractureMaterialProfile, float volume, float multiplier = 1)`: `toughness × volume^(2/3) × multiplier`
 - `[Inject] Construct(FractureService, HealthService)`。FractureService が渡されていなければ、Start と割れる時に `ChaosPhysicsServices.Fracture` から拾う
-- `ForceBreak(Vector3 worldPoint, float excessEnergy = -1)`: 体力に関係なく割る(FractureService の順番待ちに入る)。余りを渡すと破片の数と弾く速さに使う。省略なら `fragmentCount` で弾かない
+- `ForceBreak(Vector3 worldPoint, float excessEnergy = -1, Vector3 impulse = default)`: 体力に関係なく割る(FractureService の順番待ちに入る)。余りを渡すと破片の数と弾く速さに使う。省略なら `fragmentCount` で弾かない。`impulse`(この物が押される向きの力積)を渡すと、止まっている物なら衝突点の近くの破片をその向きに押し出す
 - `internal BeginBreak()`: FractureService から呼ばれ、割れる処理を始める
 - `internal StepBreak()` → `StepResult`(`Waiting` / `Progressed` / `Finished`): 割れる処理を1段階進める(計算中 → 下ごしらえ → 入れ替え)。FractureService が時間の予算内で呼ぶ。サービスが無いシーンでは自分のコルーチンが毎フレーム呼ぶ
 - `internal hasSolidFrame` / `localToSolid`: 立体テクスチャの座標の基準(破片には親が設定する)
@@ -105,7 +106,7 @@
 ### FractureMaterialProfile : ScriptableObject
 メニュー Create > Chaos Hotel > Fracture Material Profile。
 - `enum BreakPattern { Voronoi, GlassPanel }`
-- [Inspector] `pattern`、`toughness`(J/m²)、`kineticEfficiency`(0〜1)、`blastRadius`、`maxFragmentSpeed`、`drag`、`grainStretch`、`jitter`、`density`、`fallbackColor`、`transparent`、`interiorMaterial`(切り口のマテリアル。空なら外側と同じ)
+- [Inspector] `pattern`、`toughness`(J/m²)、`kineticEfficiency`(0〜1)、`momentumTransfer`(0〜1)、`blastRadius`、`maxFragmentSpeed`、`drag`、`grainStretch`、`jitter`、`density`、`fallbackColor`、`transparent`、`interiorMaterial`(切り口のマテリアル。空なら外側と同じ)
 - `static GetDefault(Breakable.FragmentMaterial)`: コード内で作る既定値(木 / 石 / ガラス)。Play の開始時に作り直す
 - `ToSettings()` → `FractureSettings`(1回の破壊で使う値のコピー)
 
@@ -161,6 +162,7 @@
 - `struct Spawn`: settings / material(SharedMaterial)/ interiorMaterial / mesh / colliderMeshes(cook 済み。凸の塊ごとに1つ)/ position / rotation / volume / mass / velocity / angularVelocity / kick(割れた時に弾かれる速度)
 - `FragmentMass(density, volume)`: 密度 × 体積(下限 0.05)
 - `EnergyKick(settings, impactPoint, excessEnergy, centers, masses, kicks)`: 余ったエネルギーの `kineticEfficiency` 倍を、衝突点に近い破片ほど多く配って速度にする
+- `MomentumKick(settings, impactPoint, impulse, centers, masses, kicks)`: 衝突の力積の `momentumTransfer` 倍を、同じ取り分で破片に配り、当たった向きの速度を kicks に足す(止まっていた物用)
 - `CreateMaterial(FractureSettings, Material base)` → `SharedMaterial`(1回の破壊で1つ)
 - `Create(Spawn)` → `GameObject`(MeshFilter / Renderer / 凸 MeshCollider(複数のことがある)/ Rigidbody / Grabbable / FragmentResources)
 

@@ -31,6 +31,9 @@ namespace ChaosHotel.Physics.Fracture
         [Range(0f, 1f)] public float kineticEfficiency = 0.15f;
         [Tooltip("余ったエネルギーを配る範囲。衝突点からこの距離より遠い破片は力を受けない(重力で自然に崩れる)")]
         public float blastRadius = 0.5f;
+        [Tooltip("止まっていた物(壁・柱など)が割れた時、ぶつかってきた物の運動量(力積)のうち破片に渡す割合(0〜1)\n" +
+                 "衝突点に近い破片ほど多く受け取り、当たった向きに押し出される(弾が当たった所の欠片が向こう側へ抜ける)。動いていた物は物理エンジンが力積を与え済みなので使わない")]
+        [Range(0f, 1f)] public float momentumTransfer = 0.5f;
         [Tooltip("破片を弾く速さの上限(m/s)。速すぎる破片が薄い物をすり抜けないように")]
         public float maxFragmentSpeed = 20f;
 
@@ -140,6 +143,7 @@ namespace ChaosHotel.Physics.Fracture
                 pattern = pattern,
                 toughness = Mathf.Max(0f, toughness),
                 kineticEfficiency = Mathf.Clamp01(kineticEfficiency),
+                momentumTransfer = Mathf.Clamp01(momentumTransfer),
                 blastRadius = Mathf.Max(0.001f, blastRadius),
                 maxFragmentSpeed = Mathf.Max(0f, maxFragmentSpeed),
                 chipping = chipping && pattern == BreakPattern.Voronoi,
@@ -161,6 +165,7 @@ namespace ChaosHotel.Physics.Fracture
         public FractureMaterialProfile.BreakPattern pattern;
         public float toughness;
         public float kineticEfficiency;
+        public float momentumTransfer;
         public float blastRadius;
         public float maxFragmentSpeed;
         public bool chipping;

@@ -96,6 +96,7 @@ namespace ChaosHotel.Physics.Fracture
         bool broken;
         float pendingExcess = -1f;   // 割れる時に余ったエネルギー(J)。負なら不明(ForceBreak など)で、最大の数に割る
         Vector3 pendingLocalImpact;  // 破壊の順番待ちの間に物体が動いても衝突点がずれないよう、ローカル座標で覚えておく
+        Vector3 pendingLocalImpulse; // 割った衝突の力積(ローカルの向き)。止まっていた物の破片を押し出すのに使う
         FractureService fractureService; // 破壊の依頼先。シーンにLifetimeScope(RegisterChaosPhysics)が無い時はnull(その場で割れる)
         Health health;
         ImpactDamage impact;
@@ -202,23 +203,25 @@ namespace ChaosHotel.Physics.Fracture
         // ここで素材の応じ方を分ける(余ったエネルギー info.overkill を、割る代わりに変形や反発に使う)
         void OnHealthDepleted(Health _, DamageInfo info)
         {
-            if (!broken) RequestBreak(info.point, info.overkill);
+            if (!broken) RequestBreak(info.point, info.overkill, info.impulse);
         }
 
         // 体力に関係なく割る(建物の部材が荷重に耐えられなくなった時など)。すでに割れていれば何もしない
         // excessEnergy は割れるのに使い切れずに余ったエネルギー(J)。負(省略)なら fragmentCount の数に割り、破片は弾かない
-        public void ForceBreak(Vector3 worldPoint, float excessEnergy = -1f)
+        // impulse はぶつかってきた物の力積(N·s、この物が押される向き)。止まっている物なら、その一部で衝突点の近くの破片を押し出す
+        public void ForceBreak(Vector3 worldPoint, float excessEnergy = -1f, Vector3 impulse = default)
         {
             if (broken) return;
-            RequestBreak(worldPoint, excessEnergy);
+            RequestBreak(worldPoint, excessEnergy, impulse);
         }
 
         // その場では割らず、FractureServiceに依頼する(1フレームに処理する件数を制限して、連鎖崩壊でも固まらないように)
-        void RequestBreak(Vector3 impactPoint, float excessEnergy)
+        void RequestBreak(Vector3 impactPoint, float excessEnergy, Vector3 impulse)
         {
             broken = true; // 順番待ちの間に何度も依頼しないように
             pendingExcess = excessEnergy;
             pendingLocalImpact = transform.InverseTransformPoint(impactPoint);
+            pendingLocalImpulse = transform.InverseTransformDirection(impulse); // 向きも順番待ちの間の回転についていく(大きさはそのまま)
 
             ResolveFractureService(); // Start より前に割れた場合(生成した直後に ForceBreak された等)にも拾えるように
             if (fractureService != null) fractureService.Request(this);
@@ -260,6 +263,7 @@ namespace ChaosHotel.Physics.Fracture
                 rotationAtBreak = transform.rotation,
                 volumeAtBreak = volume,
                 excessEnergy = Mathf.Max(0f, pendingExcess),
+                impulse = transform.TransformDirection(pendingLocalImpulse),
                 chipRadius = ChipRadius(settings, bounds),
                 worldToSolid = solidFrame * transform.worldToLocalMatrix,
             };
@@ -445,6 +449,7 @@ namespace ChaosHotel.Physics.Fracture
             public Quaternion rotationAtBreak;
             public float volumeAtBreak;     // 子の分割数を体積比で決めるのに使う
             public float excessEnergy;      // 割れるのに使い切れずに余ったエネルギー(J)。一部が破片の運動エネルギーになる
+            public Vector3 impulse;         // 割った衝突の力積(割れた瞬間のワールドの向き)。止まっていた物なら一部を破片に渡す
             public float chipRadius;        // 欠ける範囲の半径。0 なら全体が砕ける
             public Matrix4x4 worldToSolid;  // 割れた瞬間のワールド座標 → 元の物体の座標(立体テクスチャ用)
         }
@@ -476,6 +481,10 @@ namespace ChaosHotel.Physics.Fracture
                 masses[i] = FragmentFactory.FragmentMass(context.settings.density, pieces[i].volume);
             }
             FragmentFactory.EnergyKick(context.settings, impactNow, context.excessEnergy, centers, masses, kicks);
+            // 止まっていた物(壁・柱)は、ぶつかってきた物の運動量の一部で衝突点の近くの破片を押し出す(動いていた物は本体が受け取り済み)
+            if (!moving)
+                FragmentFactory.MomentumKick(context.settings, impactNow, deltaRotation * context.impulse, centers, masses, kicks,
+                    context.chipRadius * 1.5f);
 
             for (int i = 0; i < n; i++)
             {
