@@ -96,7 +96,7 @@
 - Health / ImpactDamage は RequireComponent で必ず付いている前提で、GetComponent で取るだけ(`AddComponent<Breakable>()` の直後でも取れる)
 
 ### FractureService  [Service]
-- 定数: `MaxBreaksPerFrame = 20`(1フレームに始める件数)、`StepBudgetMs = 2`(割れる途中の物を進める時間)、`MaxDebris = 500`
+- 定数: `MaxBreaksPerFrame = 20`(1フレームに始める件数)、`StartBudgetMs = 2`(始めるのに使う時間)、`StepBudgetMs = 2`(割れる途中の物を進める時間)、`MaxDebris = 500`
 - `Request(Breakable)`: 破壊の順番待ちに積む
 - `internal TrackInFlight(Breakable)`: 割れる途中の物として登録する(BeginBreak が呼ぶ)
 - `QueuedCount`、`InFlightCount`
@@ -121,7 +121,8 @@
 
 ### ConvexBodyBuilder(internal static、ConvexCell.cs)
 切れ端(`Slice`: 三角形 + 1枚ごとの向こうの切れ端の番号)を1つの物にまとめる。
-- `Build(List<Slice>, Matrix4x4 worldToSolid)` → `Body`(`mesh` / `center` / `volume` / `cells` / `colliders`)。合わせても凸のままの隣り合う切れ端は1つにまとめ、内側の面は描かない
+- `Build(List<Slice>, Matrix4x4 worldToSolid)` → `Body`(`mesh` / `center` / `volume` / `cells` / `colliders`)。残る塊用。合わせても凸のままの隣り合う切れ端は1つにまとめ、内側の面は描かない。平らな面の細い三角形は張り直す
+- `BuildPieces(List<Slice>, Matrix4x4 worldToSolid)` → `List<Body>`: 外れた破片用。見えている面だけを1つの形にし(`cells` は1個、`colliders` は null)、離れた部分は別の Body にする
 - `MeasureConvex(triangles, out volume, out centroid)`: 凸の塊の体積と重心
 
 ### VoronoiFracture(static)
@@ -135,8 +136,10 @@
 - `Schedule(worldVertices, triangleIndices, seeds, bounds, grainAxis, grainStretch)`: メッシュ全体を1つの塊として、セルごとに1ジョブ
 - `Schedule(List<NativeArray<FractureVertex>> sourceTriangles, seeds, bounds, grainAxis, grainStretch)`: 凸の塊(ワールド座標)ごとに切る。「セル × 凸の塊」ごとに1ジョブ。渡した配列はタスクが Dispose する
 - `IsCompleted`
-- `Complete(totalVolume, minFragmentVolume, Matrix4x4 worldToSolid)` → `List<FracturePiece>`(小さすぎる破片のメッシュはここで破棄する。`worldToSolid` は立体テクスチャの座標の基準)
-- `Complete(totalVolume, minFragmentVolume, worldToSolid, ChipRequest? chip, out List<FracturePart> parts)`: 欠ける壊れ方。`chip.radius` 以内のセルだけを破片にし、残りをつながった塊ごとに `parts` に返す
+- `BeginAssembly(totalVolume, minFragmentVolume, Matrix4x4 worldToSolid, ChipRequest? chip)`: ジョブの完了を待ち、島に分けて、何を作るかを決める(Mesh はまだ作らない。`worldToSolid` は立体テクスチャの座標の基準)。`chip` を渡すと欠ける壊れ方
+- `AssembleNext()` → `bool`: 破片・塊を1個だけ作る。全部作り終えたら true(ネイティブメモリも解放)
+- `Pieces` / `Parts`: 作り終えた破片(`List<FracturePiece>`)と残る塊(`List<FracturePart>`)
+- `Complete(totalVolume, minFragmentVolume, worldToSolid)` → `List<FracturePiece>` / `Complete(..., ChipRequest? chip, out List<FracturePart> parts)`: 上を一度に済ませる
 - `struct ChipRequest { impactPoint, radius }`
 - `Dispose()`: ネイティブメモリを解放する(途中で物体が消えた時も)
 
@@ -252,5 +255,6 @@ Grabber のマウス入力。左クリックを押したら `TryGrab()`、離し
 画面中央の点。掴める物を狙うと色が変わる。[Inspector] `grabber`、`normalColor`、`aimColor`、`size`
 
 ### TestShooter : MonoBehaviour
-検証用。右クリックで弾、ホイールで速さ、画面左下に速さ・運動量・エネルギーを表示する。弾のマテリアルは `FractureShaders.DefaultLit`。
-[Inspector] `bulletSpeed`(25)、`minSpeed`(2)、`maxSpeed`(80)、`speedStepRatio`(1.15)、`bulletMass`(2)、`bulletSize`、`bulletLifetime`、`bulletColor`
+検証用。右クリックで弾、ホイールで速さ、数字キー 1〜4 で視線の先に段階別の爆弾、画面左下に速さ・運動量・エネルギー・最後の爆弾を表示する。弾のマテリアルは `FractureShaders.DefaultLit`。
+- 爆弾: 半径の中の `Health` に、一番近い点でのエネルギー `E × (1 − 距離/半径)²` をダメージとして与える(力積は爆心から外向き、大きさは弾と同じ質量で当たった時の目安)。半径の中の動いている物は、その `bombKineticShare` 倍を運動エネルギーとして外向きに飛ばす
+[Inspector] `bulletSpeed`(25)、`minSpeed`(2)、`maxSpeed`(80)、`speedStepRatio`(1.15)、`bulletMass`(2)、`bulletSize`、`bulletLifetime`、`bulletColor`、`bombLevels`(500J・2m / 2000J・3m / 8000J・4m / 30000J・6m)、`bombFallbackDistance`(10)、`bombKineticShare`(0.1)、`bombMaxSpeed`(20)

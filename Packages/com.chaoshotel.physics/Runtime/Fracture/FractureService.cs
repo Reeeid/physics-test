@@ -8,7 +8,7 @@ namespace ChaosHotel.Physics.Fracture
 {
     // 「割れて」という依頼を受け付けて、重い処理が1フレームに集中しないように少しずつ進めるサービス
     // 構造の連鎖崩壊などで同じフレームに大量に壊れても、数フレームに分散されて処理落ちしないようにする
-    //   ・始める: 順番待ちの列から、1フレームに MaxBreaksPerFrame 件まで(ジョブを投げるだけなので軽い)
+    //   ・始める: 順番待ちの列から、1フレームに MaxBreaksPerFrame 件まで、StartBudgetMs ミリ秒の予算内で(ジョブの入力を用意して投げる)
     //   ・進める: 割れる途中の物(Breakable.StepBreak)を、1フレームに StepBudgetMs ミリ秒の予算内で1段階ずつ進める
     //            メッシュ作成と入れ替え(GameObject の生成)はメインスレッドでしかできず重いので、ここに予算をかける
     //            (以前は「始める」側にしか上限が無く、同じフレームに終わったジョブの入れ替えが一度に走って処理落ちしていた)
@@ -17,6 +17,7 @@ namespace ChaosHotel.Physics.Fracture
     public class FractureService : ITickable
     {
         public const int MaxBreaksPerFrame = 20;
+        public const float StartBudgetMs = 2f; // 割れる処理を始める(ジョブを投げる)のに使ってよい、1フレームあたりの時間
         public const float StepBudgetMs = 2f; // 割れる途中の物を進めるのに使ってよい、1フレームあたりの時間
         public const int MaxDebris = 500; // シーンに残せる破片の数。超えたら古い順に消す
 
@@ -44,9 +45,13 @@ namespace ChaosHotel.Physics.Fracture
             // 先に、前のフレームまでに始めた物を進める(ジョブはその間にワーカースレッドで進んでいる)
             using (StepMarker.Auto()) StepInFlight();
 
+            // 始めるのにも時間の予算を設ける。凸の塊の多い物は、ジョブの入力を用意するだけで1件 0.5ms ほどかかり、
+            // 爆発で20件が同じフレームに来ると 10ms 止まっていた。予算を使い切ったら残りは次のフレームに回す(最低1件は始める)
+            stopwatch.Restart();
             int started = 0;
             while (started < MaxBreaksPerFrame && queue.Count > 0)
             {
+                if (started > 0 && stopwatch.Elapsed.TotalMilliseconds >= StartBudgetMs) break;
                 var target = queue.Dequeue();
                 if (target == null) continue; // 順番待ちの間に消えた(別の破壊に巻き込まれた等)
                 using (BeginMarker.Auto()) target.BeginBreak();

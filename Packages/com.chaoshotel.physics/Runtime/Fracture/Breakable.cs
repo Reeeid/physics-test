@@ -81,7 +81,12 @@ namespace ChaosHotel.Physics.Fracture
             Finished,   // 入れ替えが終わった(元の物体は消える)
         }
 
-        enum Stage { None, Computing, Baking }
+        enum Stage { None, Computing, Assembling, Baking }
+
+        // 組み立て(破片・塊のメッシュ作り)に1回の呼び出しで使ってよい時間。超えたら次のフレームに続ける
+        // 凸の塊の多い物を割ると組み立てだけで数十msかかるので、1個ずつ作って数フレームに分ける(その間は元の物が見えたまま)
+        const double AssembleSliceMs = 1.0;
+        static readonly System.Diagnostics.Stopwatch assembleWatch = new System.Diagnostics.Stopwatch();
 
         // 立体テクスチャの座標の基準(このメッシュのローカル座標 → 元の物体の座標)。破片は親が設定する
         // 元の物体は未設定で、割れる時に「ローカル軸・メートル単位」(ローカル座標 × 拡大率)を基準にする
@@ -161,6 +166,16 @@ namespace ChaosHotel.Physics.Fracture
             // 割れる途中でシーン終了などで消された場合、ジョブの完了を待ってからネイティブメモリを解放し、
             // まだ破片に渡していないメッシュも破棄する(リーク防止)
             pendingTask?.Dispose();
+            if (stage == Stage.Assembling && pendingTask != null)
+            {
+                // 組み立ての途中で消えた: 作り終えた分のメッシュを破棄する
+                foreach (var piece in pendingTask.Pieces) Destroy(piece.mesh);
+                foreach (var part in pendingTask.Parts)
+                {
+                    Destroy(part.mesh);
+                    foreach (var mesh in part.colliders) Destroy(mesh);
+                }
+            }
             if (stage == Stage.Baking)
             {
                 bakeHandle.Complete();
@@ -293,10 +308,17 @@ namespace ChaosHotel.Physics.Fracture
                 pendingTask = new VoronoiFractureTask();
                 Vector3 grain = VoronoiFracture.GetGrainAxis(transform, sourceMesh);
                 if (convexCells != null && convexCells.Length > 0)
-                    pendingTask.Schedule(ConvexCellsToWorld(), seeds, bounds, grain, settings.grainStretch); // 凸の塊を1個ずつ切る
+                {
+                    List<NativeArray<FractureVertex>> sources;
+                    using (ToWorldMarker.Auto()) sources = ConvexCellsToWorld();
+                    using (ScheduleMarker.Auto()) pendingTask.Schedule(sources, seeds, bounds, grain, settings.grainStretch); // 凸の塊を1個ずつ切る
+                }
                 else
-                    pendingTask.Schedule(FractureMeshUtility.GetWorldVertices(transform, sourceMesh), sourceMesh.triangles, seeds, bounds,
-                        grain, settings.grainStretch);
+                {
+                    using (ScheduleMarker.Auto())
+                        pendingTask.Schedule(FractureMeshUtility.GetWorldVertices(transform, sourceMesh), sourceMesh.triangles, seeds, bounds,
+                            grain, settings.grainStretch);
+                }
                 stage = Stage.Computing;
             }
 
@@ -308,15 +330,17 @@ namespace ChaosHotel.Physics.Fracture
         // 覚えている凸の塊を、今の姿勢のワールド座標の三角形にする(ジョブの入力。所有権はタスクに渡す)
         List<NativeArray<FractureVertex>> ConvexCellsToWorld()
         {
+            // transform.TransformPoint を頂点ごとに呼ぶとエンジンとの行き来で遅いので、行列を1回だけ取って計算する
+            Matrix4x4 toWorld = transform.localToWorldMatrix;
             var result = new List<NativeArray<FractureVertex>>(convexCells.Length);
             foreach (var cell in convexCells)
             {
-                var array = new NativeArray<FractureVertex>(cell.triangles.Length, Allocator.Persistent);
-                for (int i = 0; i < cell.triangles.Length; i++)
+                var array = new NativeArray<FractureVertex>(cell.triangles, Allocator.Persistent);
+                for (int i = 0; i < array.Length; i++)
                 {
-                    var v = cell.triangles[i];
-                    v.position = transform.TransformPoint(v.position);
-                    v.normal = transform.TransformDirection(v.normal); // 破片は拡大縮小しないので回転だけ
+                    var v = array[i];
+                    v.position = toWorld.MultiplyPoint3x4(v.position);
+                    v.normal = toWorld.MultiplyVector(v.normal); // 破片は拡大縮小しないので回転だけになる
                     array[i] = v;
                 }
                 result.Add(array);
@@ -355,6 +379,8 @@ namespace ChaosHotel.Physics.Fracture
         }
 
         // プロファイラの目印(割れる処理のどの段階が重いかを見分ける)
+        static readonly ProfilerMarker ToWorldMarker = new ProfilerMarker("Chaos.Breakable.ToWorld");
+        static readonly ProfilerMarker ScheduleMarker = new ProfilerMarker("Chaos.Breakable.Schedule");
         static readonly ProfilerMarker CompleteMarker = new ProfilerMarker("Chaos.Breakable.Complete");
         static readonly ProfilerMarker BakeMarker = new ProfilerMarker("Chaos.Breakable.StartBaking");
         static readonly ProfilerMarker SpawnMarker = new ProfilerMarker("Chaos.Breakable.Spawn");
@@ -370,13 +396,29 @@ namespace ChaosHotel.Physics.Fracture
                     VoronoiFractureTask.ChipRequest? chip = null;
                     if (context.chipRadius > 0f)
                         chip = new VoronoiFractureTask.ChipRequest { impactPoint = context.impactPoint, radius = context.chipRadius };
-                    List<FracturePiece> pieces;
-                    List<FracturePart> parts;
+                    // 何を作るかだけ決める(島に分け、外れる島と残る塊を決める)。メッシュは次の段階で少しずつ作る
                     using (CompleteMarker.Auto())
-                        pieces = pendingTask.Complete(context.volumeAtBreak, minFragmentVolume, context.worldToSolid, chip, out parts);
-                    pendingTask = null;
-                    using (BakeMarker.Auto()) StartBaking(pieces, parts);
+                        pendingTask.BeginAssembly(context.volumeAtBreak, minFragmentVolume, context.worldToSolid, chip);
+                    stage = Stage.Assembling;
                     return StepResult.Progressed;
+
+                case Stage.Assembling:
+                {
+                    // 破片・塊を1個ずつ作る。時間を使い切ったら残りは次のフレーム(最低1個は作るので必ず進む)
+                    bool done;
+                    using (CompleteMarker.Auto())
+                    {
+                        assembleWatch.Restart();
+                        do done = pendingTask.AssembleNext();
+                        while (!done && assembleWatch.Elapsed.TotalMilliseconds < AssembleSliceMs);
+                    }
+                    if (!done) return StepResult.Progressed;
+
+                    var task = pendingTask;
+                    pendingTask = null;
+                    using (BakeMarker.Auto()) StartBaking(task.Pieces, task.Parts);
+                    return StepResult.Progressed;
+                }
 
                 case Stage.Baking:
                     if (!bakeHandle.IsCompleted) return StepResult.Waiting;

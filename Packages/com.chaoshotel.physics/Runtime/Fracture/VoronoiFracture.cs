@@ -164,6 +164,23 @@ namespace ChaosHotel.Physics.Fracture
             sources.AddRange(sourceTriangles);
             cellCount = seeds.Count;
 
+            // 凸の塊ごとの外接球。セルの平面のどれか1枚より完全に外にある塊は、そのセルと重ならないのでジョブを出さない
+            // (凸の塊が多い大きな物を割ると、「セル × 凸の塊」の組のほとんどは重ならない。全部にジョブとメモリを用意すると、
+            //  割り始めのフレームだけで 20ms かかっていた)
+            var sphereCenter = new float3[sources.Count];
+            var sphereRadius = new float[sources.Count];
+            for (int s = 0; s < sources.Count; s++)
+            {
+                var tris = sources[s];
+                float3 sum = float3.zero;
+                for (int k = 0; k < tris.Length; k++) sum += tris[k].position;
+                float3 center = tris.Length > 0 ? sum / tris.Length : float3.zero;
+                float r2 = 0f;
+                for (int k = 0; k < tris.Length; k++) r2 = math.max(r2, math.distancesq(tris[k].position, center));
+                sphereCenter[s] = center;
+                sphereRadius[s] = math.sqrt(r2) + 0.001f;
+            }
+
             var handles = new NativeArray<JobHandle>(seeds.Count * sources.Count, Allocator.Temp);
             var planeList = new List<float4>();
             var ownerList = new List<int>();
@@ -180,6 +197,7 @@ namespace ChaosHotel.Physics.Fracture
 
                 for (int s = 0; s < sources.Count; s++)
                 {
+                    if (sources.Count > 1 && OutsideAnyPlane(planeList, sphereCenter[s], sphereRadius[s])) continue;
                     var slice = new Slice
                     {
                         cell = c,
@@ -206,33 +224,81 @@ namespace ChaosHotel.Physics.Fracture
                 }
             }
 
-            handle = JobHandle.CombineDependencies(handles);
+            handle = JobHandle.CombineDependencies(handles.GetSubArray(0, h));
             handles.Dispose();
             JobHandle.ScheduleBatchedJobs(); // すぐにワーカースレッドで走り始めさせる
+        }
+
+        // ---- 組み立て(メインスレッド) ----
+        // 1回で全部作ると、凸の塊の多い物では数十ms止まる。BeginAssembly で分け方だけ決め、
+        // AssembleNext で破片・塊を1個ずつ作る。呼ぶ側(Breakable)が時間の予算内で何回か呼び、数フレームに分けて進める
+
+        // 島: 1つのセルの中で、つながっている切れ端の集まり
+        //   穴の開いた物を割ると、1つのセルが穴をまたいで「穴の左右の2つの部分」を含むことがある。これを1つの破片にすると、
+        //   片方が宙に浮いたまま、もう片方と一緒に動く破片になる。つながっていない部分は別の島 = 別の破片にする
+        sealed class Island
+        {
+            public int cell;
+            public readonly List<int> slices = new List<int>();
+            public float volume;
+            public Vector3 center;
+        }
+
+        // 作る予定の物1個(破片 or 残る塊)
+        struct BuildOrder
+        {
+            public List<int> slices;
+            public bool isPart;
+            public int cell;            // 破片の時のセル番号
+            public HashSet<int> neighbors;
+        }
+
+        Dictionary<long, int> sliceAt;    // (セル, ソース) → slices の番号(中身のある切れ端だけ)
+        Matrix4x4 assemblyWorldToSolid;
+        readonly List<BuildOrder> orders = new List<BuildOrder>();
+        int nextOrder;
+
+        public List<FracturePiece> Pieces { get; } = new List<FracturePiece>();
+        public List<FracturePart> Parts { get; } = new List<FracturePart>();
+
+        // 全部を一度に作る(時間を分けなくてよい時用)
+        // 球がどれかの平面(内側は n・x <= d)より完全に外にあるか
+        static bool OutsideAnyPlane(List<float4> planes, float3 center, float radius)
+        {
+            foreach (var p in planes)
+                if (math.dot(p.xyz, center) - p.w > radius) return true;
+            return false;
         }
 
         public List<FracturePiece> Complete(float totalVolume, float minFragmentVolume, Matrix4x4 worldToSolid) =>
             Complete(totalVolume, minFragmentVolume, worldToSolid, null, out _);
 
-        // 計算の完了を待って、破片(と欠ける時は残った塊)を作る(Meshの作成はメインスレッドでしかできない)
-        //   chip を渡すと欠ける壊れ方: 衝突点から chip.radius 以内に中心があるセル(と衝突点のセル)だけを破片として返し、
-        //   残りのセルは「切り口でつながっている塊」ごとに1つの FracturePart にまとめて parts に返す
-        //   残るセルが無ければ(範囲が物体全体を覆った)、全部が破片になり parts は空
-        // 小さすぎるセルは捨てる。割合だけで判定すると、ホテルの壁のような大きい物の「小さい破片」が人より大きくなるので、絶対的な体積でも判定する
-        // worldToSolid: 割れた瞬間のワールド座標 → 元の物体の座標(立体テクスチャ用。→ FractureMeshUtility.SolidUVChannel)
         public List<FracturePiece> Complete(float totalVolume, float minFragmentVolume, Matrix4x4 worldToSolid,
             ChipRequest? chip, out List<FracturePart> parts)
         {
-            handle.Complete();
-            parts = new List<FracturePart>();
+            BeginAssembly(totalVolume, minFragmentVolume, worldToSolid, chip);
+            while (!AssembleNext()) { }
+            parts = Parts;
+            return Pieces;
+        }
 
-            // 1. 中身のある切れ端と、セルごとの体積・重心・隣
-            var sliceAt = new Dictionary<long, int>(); // (セル, ソース) → slices の番号
-            var cellSlices = new List<int>[cellCount];
-            var cellVolume = new float[cellCount];
-            var cellCenter = new Vector3[cellCount];
+        // 計算の完了を待って、何を作るかを決める(Mesh はまだ作らない)
+        //   chip を渡すと欠ける壊れ方: 衝突点から chip.radius 以内に中心がある島(と衝突点のセルの、衝突点に一番近い島)だけを破片にし、
+        //   残りの島は「切り口でつながっているもの」ごとに1つの FracturePart にまとめる。残る島が無ければ全部が破片
+        // 小さすぎる島は捨てる。割合だけで判定すると、ホテルの壁のような大きい物の「小さい破片」が人より大きくなるので、絶対的な体積でも判定する
+        // worldToSolid: 割れた瞬間のワールド座標 → 元の物体の座標(立体テクスチャ用。→ FractureMeshUtility.SolidUVChannel)
+        public void BeginAssembly(float totalVolume, float minFragmentVolume, Matrix4x4 worldToSolid, ChipRequest? chip)
+        {
+            handle.Complete();
+            assemblyWorldToSolid = worldToSolid;
+            int n = slices.Count;
+
+            // 1. 中身のある切れ端の体積と重心
+            sliceAt = new Dictionary<long, int>();
+            var sliceVolume = new float[n];
+            var sliceCenter = new Vector3[n];
             var measure = new List<FractureVertex>();
-            for (int i = 0; i < slices.Count; i++)
+            for (int i = 0; i < n; i++)
             {
                 var slice = slices[i];
                 if (slice.surface.Length + slice.caps.Length < 3) continue; // このセルにこのソースが無かった
@@ -241,122 +307,183 @@ namespace ChaosHotel.Physics.Fracture
                 for (int k = 0; k < slice.caps.Length; k++) measure.Add(slice.caps[k]);
                 ConvexBodyBuilder.MeasureConvex(measure, out float v, out Vector3 centroid);
                 if (v < 1e-7f) continue; // 潰れた切れ端
-
                 sliceAt[Key(slice.cell, slice.source)] = i;
-                (cellSlices[slice.cell] ??= new List<int>()).Add(i);
-                cellCenter[slice.cell] = (cellCenter[slice.cell] * cellVolume[slice.cell] + centroid * v) / (cellVolume[slice.cell] + v);
-                cellVolume[slice.cell] += v;
+                sliceVolume[i] = v;
+                sliceCenter[i] = centroid;
             }
 
-            var used = new List<int>();
-            for (int c = 0; c < cellCount; c++)
+            // 2. 島に分ける: 同じセルの切れ端同士は、元の凸の塊同士が接していた面(face ≥ 0)でつながっている
+            var parent = new int[n];
+            for (int i = 0; i < n; i++) parent[i] = i;
+            int Find(int x) { while (parent[x] != x) { parent[x] = parent[parent[x]]; x = parent[x]; } return x; }
+            foreach (int i in sliceAt.Values)
             {
-                if (cellSlices[c] == null) continue; // このセルに元メッシュが無かった(空洞部分など)
-                if (cellVolume[c] < totalVolume * 0.0005f || cellVolume[c] < minFragmentVolume)
+                var slice = slices[i];
+                for (int t = 0; t + 2 < slice.surface.Length; t += 3)
                 {
-                    foreach (int i in cellSlices[c]) sliceAt.Remove(Key(slices[i].cell, slices[i].source)); // 捨てたセルとの境目は「見える切り口」になる
+                    int face = slice.surface[t].face;
+                    if (face >= 0 && sliceAt.TryGetValue(Key(slice.cell, face), out int j))
+                    {
+                        int a = Find(i), b = Find(j);
+                        if (a != b) parent[b] = a;
+                    }
+                }
+            }
+
+            var islands = new List<Island>();
+            var islandOf = new int[n];
+            var islandIndexOfRoot = new Dictionary<int, int>();
+            foreach (int i in sliceAt.Values)
+            {
+                int root = Find(i);
+                if (!islandIndexOfRoot.TryGetValue(root, out int index))
+                {
+                    index = islands.Count;
+                    islandIndexOfRoot[root] = index;
+                    islands.Add(new Island { cell = slices[i].cell });
+                }
+                var island = islands[index];
+                island.slices.Add(i);
+                island.center = (island.center * island.volume + sliceCenter[i] * sliceVolume[i]) / (island.volume + sliceVolume[i]);
+                island.volume += sliceVolume[i];
+                islandOf[i] = index;
+            }
+
+            // 小さすぎる島は捨てる。捨てた島との境目は「見える切り口」になる(sliceAt から消すと、向こう側が無い扱いになる)
+            var used = new List<int>();
+            for (int k = 0; k < islands.Count; k++)
+            {
+                var island = islands[k];
+                if (island.volume < totalVolume * 0.0005f || island.volume < minFragmentVolume)
+                {
+                    foreach (int i in island.slices) sliceAt.Remove(Key(slices[i].cell, slices[i].source));
                     continue;
                 }
-                used.Add(c);
+                used.Add(k);
             }
 
-            // 2. 外れるセルと残るセルに分ける
-            var detached = new HashSet<int>();
+            var isUsed = new bool[islands.Count];
+            foreach (int k in used) isUsed[k] = true;
+
+            // 3. 外れる島と残る島に分ける
+            var detached = new bool[islands.Count];
             if (chip.HasValue)
             {
                 var request = chip.Value;
-                int nearest = -1;
-                float nearestDist = float.MaxValue;
-                foreach (int c in used)
+                int nearest = -1, nearestOfSeed = -1;
+                float nearestDist = float.MaxValue, nearestSeedDist = float.MaxValue;
+                foreach (int k in used)
                 {
-                    float d = Vector3.Distance(cellCenter[c], request.impactPoint);
-                    if (d <= request.radius || c == 0) detached.Add(c); // セル0 は衝突点の種のセル。必ず外す
-                    if (d < nearestDist) { nearestDist = d; nearest = c; }
+                    float d = Vector3.Distance(islands[k].center, request.impactPoint);
+                    if (d <= request.radius) detached[k] = true;
+                    if (d < nearestDist) { nearestDist = d; nearest = k; }
+                    if (islands[k].cell == 0 && d < nearestSeedDist) { nearestSeedDist = d; nearestOfSeed = k; } // セル0 は衝突点の種のセル
                 }
-                if (detached.Count == 0 && nearest >= 0) detached.Add(nearest); // 少なくとも1つは欠ける
+                if (nearestOfSeed >= 0) detached[nearestOfSeed] = true; // 衝突点の島は必ず外す
+                else if (nearest >= 0) detached[nearest] = true;        // 少なくとも1つは欠ける
             }
             else
             {
-                foreach (int c in used) detached.Add(c);
+                foreach (int k in used) detached[k] = true;
             }
 
-            // 3. 外れるセルは1個ずつ破片にする
-            var pieces = new List<FracturePiece>();
-            foreach (int c in used)
+            // 隣のセル(切り口の向こう側)。破片の neighbors と、残る島のつながりに使う
+            // 切り口の向こう側の切れ端は同じ凸の塊(ソース)から切り出したものなので、凸の中で必ずつながっている
+            HashSet<int> NeighborIslands(Island island)
             {
-                if (!detached.Contains(c)) continue;
-                var body = BuildBody(new List<int> { c }, cellSlices, sliceAt, worldToSolid);
-                var neighbors = new HashSet<int>();
-                foreach (int i in cellSlices[c])
-                    foreach (int nb in slices[i].neighbors) if (nb != c) neighbors.Add(nb);
-                pieces.Add(new FracturePiece(body.mesh, body.center, body.volume)
+                var result = new HashSet<int>();
+                foreach (int i in island.slices)
                 {
-                    cell = c,
-                    neighbors = new List<int>(neighbors).ToArray(),
-                    convexCells = body.cells,
-                    colliders = body.colliders,
-                });
+                    var slice = slices[i];
+                    foreach (var owner in slice.capOwners)
+                        if (owner.x >= 0 && sliceAt.TryGetValue(Key(owner.x, slice.source), out int j)) result.Add(islandOf[j]);
+                }
+                return result;
             }
 
-            // 4. 残るセルを、切り口でつながっているもの同士でまとめる(幅優先でたどる)
-            //    隣の情報は両側のジョブが別々に出すので、どちらか片方が「隣」と言えばつながっているとみなす
-            var remaining = new HashSet<int>();
-            foreach (int c in used) if (!detached.Contains(c)) remaining.Add(c);
-            var adjacency = new Dictionary<int, HashSet<int>>();
-            foreach (int c in remaining) adjacency[c] = new HashSet<int>();
-            foreach (int c in remaining)
-                foreach (int i in cellSlices[c])
-                    foreach (int nb in slices[i].neighbors)
-                        if (nb != c && remaining.Contains(nb)) { adjacency[c].Add(nb); adjacency[nb].Add(c); }
-
-            var visited = new HashSet<int>();
-            var queue = new Queue<int>();
-            foreach (int start in remaining)
+            // 4. 外れる島は1個ずつ破片にする
+            foreach (int k in used)
             {
-                if (!visited.Add(start)) continue;
-                var component = new List<int>();
+                if (!detached[k]) continue;
+                var cells = new HashSet<int>();
+                foreach (int other in NeighborIslands(islands[k])) if (islands[other].cell != islands[k].cell) cells.Add(islands[other].cell);
+                orders.Add(new BuildOrder { slices = islands[k].slices, isPart = false, cell = islands[k].cell, neighbors = cells });
+            }
+
+            // 5. 残る島を、切り口でつながっているもの同士でまとめる(幅優先でたどる)
+            var visited = new bool[islands.Count];
+            var queue = new Queue<int>();
+            foreach (int start in used)
+            {
+                if (detached[start] || visited[start]) continue;
+                visited[start] = true;
+                var members = new List<int>();
                 queue.Enqueue(start);
                 while (queue.Count > 0)
                 {
                     int u = queue.Dequeue();
-                    component.Add(u);
-                    foreach (int v in adjacency[u])
-                        if (visited.Add(v)) queue.Enqueue(v);
+                    members.AddRange(islands[u].slices);
+                    foreach (int v in NeighborIslands(islands[u]))
+                    {
+                        if (detached[v] || visited[v] || !isUsed[v]) continue;
+                        visited[v] = true;
+                        queue.Enqueue(v);
+                    }
                 }
-                var body = BuildBody(component, cellSlices, sliceAt, worldToSolid);
-                parts.Add(new FracturePart
-                {
-                    mesh = body.mesh,
-                    center = body.center,
-                    volume = body.volume,
-                    colliders = body.colliders,
-                    convexCells = body.cells,
-                });
+                orders.Add(new BuildOrder { slices = members, isPart = true, cell = -1 });
             }
+        }
 
+        // 破片・塊を1個だけ作る。全部作り終えたら(ネイティブメモリを解放して)true
+        public bool AssembleNext()
+        {
+            if (nextOrder < orders.Count)
+            {
+                var order = orders[nextOrder++];
+                if (order.isPart)
+                {
+                    var body = BuildBody(order.slices, true)[0];
+                    Parts.Add(new FracturePart
+                    {
+                        mesh = body.mesh,
+                        center = body.center,
+                        volume = body.volume,
+                        colliders = body.colliders,
+                        convexCells = body.cells,
+                    });
+                }
+                else
+                {
+                    // 外れた島。見えている面が離れた部分に分かれていれば、部分ごとに別の破片になる
+                    foreach (var body in BuildBody(order.slices, false))
+                        Pieces.Add(new FracturePiece(body.mesh, body.center, body.volume)
+                        {
+                            cell = order.cell,
+                            neighbors = new List<int>(order.neighbors).ToArray(),
+                            convexCells = body.cells,
+                            colliders = body.colliders, // 破片は null(見た目のメッシュから凸の当たり判定を1つ作る)
+                        });
+                }
+            }
+            if (nextOrder < orders.Count) return false;
             Dispose();
-            return pieces;
+            return true;
         }
 
         static long Key(int cell, int source) => ((long)cell << 32) | (uint)source;
 
         static readonly ProfilerMarker BuildBodyMarker = new ProfilerMarker("Chaos.Voronoi.BuildBody");
 
-        // セルの集まりを1つの物にする。各三角形の「向こう側」を、この物の中の切れ端の番号に読み替えてから ConvexBodyBuilder に渡す
+        // 切れ端の集まりを1つの物にする。各三角形の「向こう側」を、この物の中の切れ端の番号に読み替えてから ConvexBodyBuilder に渡す
         //   ソースの面(face の印):  -1 / -2 はそのまま。0以上 = 前回の別の凸の塊 s' との境目
         //                           → 同じセルの (セル, s') の切れ端がこの物の中にあれば境目(見えない)、無ければ見える切り口
         //   新しい切り口(向こうのセル c'): 同じソースの (c', ソース) の切れ端がこの物の中にあれば境目、無ければ見える切り口
-        ConvexBodyBuilder.Body BuildBody(List<int> cells, List<int>[] cellSlices, Dictionary<long, int> sliceAt, Matrix4x4 worldToSolid)
+        // keepConvexCells: 残る塊は凸の塊の集まりのまま覚える(穴を正しく残す)。外れた破片は見えている面だけの1つの形にする(軽さ優先)
+        List<ConvexBodyBuilder.Body> BuildBody(List<int> members, bool keepConvexCells)
         {
+            using var _ = BuildBodyMarker.Auto();
             var local = new Dictionary<int, int>(); // slices の番号 → この物の中の番号
-            var members = new List<int>();
-            foreach (int c in cells)
-                foreach (int i in cellSlices[c])
-                {
-                    if (!sliceAt.ContainsKey(Key(slices[i].cell, slices[i].source))) continue;
-                    local[i] = members.Count;
-                    members.Add(i);
-                }
+            foreach (int i in members) local[i] = local.Count;
 
             int Resolve(int cell, int source)
             {
@@ -364,7 +491,6 @@ namespace ChaosHotel.Physics.Fracture
                 return FractureVertex.CutFace;
             }
 
-            using var _ = BuildBodyMarker.Auto();
             var input = new List<ConvexBodyBuilder.Slice>(members.Count);
             foreach (int i in members)
             {
@@ -386,7 +512,9 @@ namespace ChaosHotel.Physics.Fracture
                 }
                 input.Add(built);
             }
-            return ConvexBodyBuilder.Build(input, worldToSolid);
+            return keepConvexCells
+                ? new List<ConvexBodyBuilder.Body> { ConvexBodyBuilder.Build(input, assemblyWorldToSolid) }
+                : ConvexBodyBuilder.BuildPieces(input, assemblyWorldToSolid);
         }
 
         public void Dispose()
