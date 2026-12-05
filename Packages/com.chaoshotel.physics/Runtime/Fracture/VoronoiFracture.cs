@@ -229,9 +229,23 @@ namespace ChaosHotel.Physics.Fracture
             JobHandle.ScheduleBatchedJobs(); // すぐにワーカースレッドで走り始めさせる
         }
 
-        // ---- 組み立て(メインスレッド) ----
-        // 1回で全部作ると、凸の塊の多い物では数十ms止まる。BeginAssembly で分け方だけ決め、
-        // AssembleNext で破片・塊を1個ずつ作る。呼ぶ側(Breakable)が時間の予算内で何回か呼び、数フレームに分けて進める
+        // ---- 組み立て ----
+        // 島に分け、破片・塊の形と頂点の配列を作る処理は重い(凸の塊の多い物を欠けさせると1回で数百ms)ので、専用のスレッドで行う
+        //   1. BeginAssembly(メイン): ジョブの結果を普通の配列に写し、ネイティブメモリを解放する
+        //      (NativeList は Unity の安全チェックの都合で、Job System 以外のスレッドからは触らない)
+        //   2. Assemble(専用スレッド、FractureWorker): 島に分け、外れる島と残る塊を決め、全部の形と頂点の配列を作る。Unity のオブジェクトには触らない
+        //   3. FinishAssembly(メイン): 配列から Mesh を作り、Pieces / Parts にする(Mesh を作れるのはメインスレッドだけ)
+        // 専用スレッドで計算している間も、元の物体は普通に動き続ける(破片が出るのはその分だけ遅れる)
+
+        // ジョブの結果1個分を普通の配列に写したもの
+        sealed class SliceData
+        {
+            public int cell;
+            public int source;
+            public FractureVertex[] surface;
+            public FractureVertex[] caps;
+            public int2[] capOwners;
+        }
 
         // 島: 1つのセルの中で、つながっている切れ端の集まり
         //   穴の開いた物を割ると、1つのセルが穴をまたいで「穴の左右の2つの部分」を含むことがある。これを1つの破片にすると、
@@ -253,10 +267,15 @@ namespace ChaosHotel.Physics.Fracture
             public HashSet<int> neighbors;
         }
 
-        Dictionary<long, int> sliceAt;    // (セル, ソース) → slices の番号(中身のある切れ端だけ)
+        List<SliceData> data;             // ジョブの結果(BeginAssembly で写す)
+        Dictionary<long, int> sliceAt;    // (セル, ソース) → data の番号(中身のある切れ端だけ)
+        float assemblyTotalVolume;
+        float assemblyMinVolume;
         Matrix4x4 assemblyWorldToSolid;
+        ChipRequest? assemblyChip;
         readonly List<BuildOrder> orders = new List<BuildOrder>();
-        int nextOrder;
+        // 専用スレッドで作った形(Mesh になる前の配列)。FinishAssembly で Mesh にする
+        readonly List<(ConvexBodyBuilder.Body body, BuildOrder order)> built = new List<(ConvexBodyBuilder.Body, BuildOrder)>();
 
         public List<FracturePiece> Pieces { get; } = new List<FracturePiece>();
         public List<FracturePart> Parts { get; } = new List<FracturePart>();
@@ -277,20 +296,46 @@ namespace ChaosHotel.Physics.Fracture
             ChipRequest? chip, out List<FracturePart> parts)
         {
             BeginAssembly(totalVolume, minFragmentVolume, worldToSolid, chip);
-            while (!AssembleNext()) { }
+            Assemble();
+            FinishAssembly();
             parts = Parts;
             return Pieces;
         }
 
-        // 計算の完了を待って、何を作るかを決める(Mesh はまだ作らない)
+        // 1. メインスレッド: ジョブの完了を待ち、結果を普通の配列に写してネイティブメモリを解放する
+        public void BeginAssembly(float totalVolume, float minFragmentVolume, Matrix4x4 worldToSolid, ChipRequest? chip)
+        {
+            handle.Complete();
+            assemblyTotalVolume = totalVolume;
+            assemblyMinVolume = minFragmentVolume;
+            assemblyWorldToSolid = worldToSolid;
+            assemblyChip = chip;
+
+            data = new List<SliceData>(slices.Count);
+            foreach (var slice in slices)
+            {
+                data.Add(new SliceData
+                {
+                    cell = slice.cell,
+                    source = slice.source,
+                    surface = slice.surface.AsArray().ToArray(),
+                    caps = slice.caps.AsArray().ToArray(),
+                    capOwners = slice.capOwners.AsArray().ToArray(),
+                });
+            }
+            Dispose(); // ネイティブメモリはもう要らない
+        }
+
+        // 2. 専用スレッド: 何を作るかを決めて、全部の形を作る(Unity のオブジェクトには触らない)
         //   chip を渡すと欠ける壊れ方: 衝突点から chip.radius 以内に中心がある島(と衝突点のセルの、衝突点に一番近い島)だけを破片にし、
         //   残りの島は「切り口でつながっているもの」ごとに1つの FracturePart にまとめる。残る島が無ければ全部が破片
         // 小さすぎる島は捨てる。割合だけで判定すると、ホテルの壁のような大きい物の「小さい破片」が人より大きくなるので、絶対的な体積でも判定する
         // worldToSolid: 割れた瞬間のワールド座標 → 元の物体の座標(立体テクスチャ用。→ FractureMeshUtility.SolidUVChannel)
-        public void BeginAssembly(float totalVolume, float minFragmentVolume, Matrix4x4 worldToSolid, ChipRequest? chip)
+        public void Assemble()
         {
-            handle.Complete();
-            assemblyWorldToSolid = worldToSolid;
+            float totalVolume = assemblyTotalVolume, minFragmentVolume = assemblyMinVolume;
+            var chip = assemblyChip;
+            var slices = data; // 以下は写した配列を読む(ネイティブの slices には触らない)
             int n = slices.Count;
 
             // 1. 中身のある切れ端の体積と重心
@@ -432,42 +477,54 @@ namespace ChaosHotel.Physics.Fracture
                 }
                 orders.Add(new BuildOrder { slices = members, isPart = true, cell = -1 });
             }
+
+            // 全部の形を作る
+            foreach (var order in orders)
+            {
+                if (order.isPart)
+                    built.Add((BuildBody(order.slices, true)[0], order));
+                else
+                    foreach (var body in BuildBody(order.slices, false)) // 見えている面が離れた部分に分かれていれば、部分ごとに別の破片
+                        built.Add((body, order));
+            }
         }
 
-        // 破片・塊を1個だけ作る。全部作り終えたら(ネイティブメモリを解放して)true
-        public bool AssembleNext()
+        // 3. メインスレッド: 配列から Mesh を作る
+        public void FinishAssembly()
         {
-            if (nextOrder < orders.Count)
+            foreach (var (body, order) in built)
             {
-                var order = orders[nextOrder++];
+                var mesh = FractureMeshUtility.CreateMesh(body.mesh);
+                Mesh[] colliders = null;
+                if (body.colliders != null)
+                {
+                    colliders = new Mesh[body.colliders.Length];
+                    for (int i = 0; i < colliders.Length; i++) colliders[i] = FractureMeshUtility.CreateColliderMesh(body.colliders[i]);
+                }
+
                 if (order.isPart)
                 {
-                    var body = BuildBody(order.slices, true)[0];
                     Parts.Add(new FracturePart
                     {
-                        mesh = body.mesh,
+                        mesh = mesh,
                         center = body.center,
                         volume = body.volume,
-                        colliders = body.colliders,
+                        colliders = colliders,
                         convexCells = body.cells,
                     });
                 }
                 else
                 {
-                    // 外れた島。見えている面が離れた部分に分かれていれば、部分ごとに別の破片になる
-                    foreach (var body in BuildBody(order.slices, false))
-                        Pieces.Add(new FracturePiece(body.mesh, body.center, body.volume)
-                        {
-                            cell = order.cell,
-                            neighbors = new List<int>(order.neighbors).ToArray(),
-                            convexCells = body.cells,
-                            colliders = body.colliders, // 破片は null(見た目のメッシュから凸の当たり判定を1つ作る)
-                        });
+                    Pieces.Add(new FracturePiece(mesh, body.center, body.volume)
+                    {
+                        cell = order.cell,
+                        neighbors = new List<int>(order.neighbors).ToArray(),
+                        convexCells = body.cells,
+                        colliders = colliders, // 破片は null(見た目のメッシュから凸の当たり判定を1つ作る)
+                    });
                 }
             }
-            if (nextOrder < orders.Count) return false;
-            Dispose();
-            return true;
+            built.Clear();
         }
 
         static long Key(int cell, int source) => ((long)cell << 32) | (uint)source;
@@ -494,7 +551,7 @@ namespace ChaosHotel.Physics.Fracture
             var input = new List<ConvexBodyBuilder.Slice>(members.Count);
             foreach (int i in members)
             {
-                var slice = slices[i];
+                var slice = data[i];
                 var built = new ConvexBodyBuilder.Slice();
                 for (int t = 0; t + 2 < slice.surface.Length; t += 3)
                 {

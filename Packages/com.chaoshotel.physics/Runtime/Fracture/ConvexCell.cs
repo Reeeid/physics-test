@@ -21,6 +21,7 @@ namespace ChaosHotel.Physics.Fracture
     }
 
     // 凸の塊の集まりから、1つの物(破片・残った塊)に必要なものをまとめて作る
+    // 専用のスレッド(FractureWorker)で動くので、Unity のオブジェクト(Mesh など)には触らない。Mesh は配列まで作って返す
     internal static class ConvexBodyBuilder
     {
         // 統合しても凸のままか、の判定の許容誤差(平面から外へこの距離までははみ出してよい)
@@ -42,11 +43,11 @@ namespace ChaosHotel.Physics.Fracture
 
         internal struct Body
         {
-            public Mesh mesh;            // 表面(サブメッシュ0)+ 見えている切り口(サブメッシュ1)。中心が原点
+            public FractureMeshUtility.MeshArrays mesh; // 表面(サブメッシュ0)+ 見えている切り口(サブメッシュ1)。中心が原点。Mesh にするのはメインスレッド
             public Vector3 center;       // 割れた瞬間のワールド座標
             public float volume;
             public ConvexCell[] cells;   // 次に割る時のための凸の塊(中心が原点)
-            public Mesh[] colliders;     // 凸の塊ごとの当たり判定(中心基準、2mm 内側に縮めてある)
+            public Vector3[][] colliders; // 凸の塊ごとの当たり判定の頂点(3頂点で1三角形。中心基準、2mm 内側に縮めてある)。外れた破片は null
         }
 
         // 統合中の凸の塊
@@ -159,7 +160,7 @@ namespace ChaosHotel.Physics.Fracture
 
             // 3. 凸の塊(次に割る時用)と見た目の三角形を作る
             var cells = new ConvexCell[count];
-            var colliders = new Mesh[count];
+            var colliders = new Vector3[count][];
             var surface = new List<FractureVertex>();
             var cuts = new List<FractureVertex>();
             for (int g = 0; g < groups.Count; g++)
@@ -189,7 +190,7 @@ namespace ChaosHotel.Physics.Fracture
 
             return new Body
             {
-                mesh = FractureMeshUtility.BuildMesh(surface, cuts, center, worldToSolid),
+                mesh = FractureMeshUtility.BuildMeshArrays(surface, cuts, center, worldToSolid),
                 center = center,
                 volume = volume,
                 cells = cells,
@@ -434,7 +435,7 @@ namespace ChaosHotel.Physics.Fracture
                 }
                 bodies.Add(new Body
                 {
-                    mesh = FractureMeshUtility.BuildMesh(surface, cuts, center, worldToSolid),
+                    mesh = FractureMeshUtility.BuildMeshArrays(surface, cuts, center, worldToSolid),
                     center = center,
                     volume = volume,
                     cells = new[] { new ConvexCell { triangles = local, volume = volume } },
@@ -610,7 +611,7 @@ namespace ChaosHotel.Physics.Fracture
         }
 
         // 凸の塊の当たり判定(各頂点を法線の逆向きに少し動かして縮める。FractureMeshUtility.BuildInsetColliderMesh と同じ考え方)
-        static Mesh BuildCollider(FractureVertex[] triangles)
+        static Vector3[] BuildCollider(FractureVertex[] triangles)
         {
             Vector3 min = Vector3.positiveInfinity, max = Vector3.negativeInfinity;
             foreach (var v in triangles) { min = Vector3.Min(min, v.position); max = Vector3.Max(max, v.position); }
@@ -618,17 +619,9 @@ namespace ChaosHotel.Physics.Fracture
             float inset = Mathf.Min(0.002f, Mathf.Min(size.x, Mathf.Min(size.y, size.z)) * 0.1f);
 
             var vertices = new Vector3[triangles.Length];
-            var indices = new int[triangles.Length];
             for (int i = 0; i < triangles.Length; i++)
-            {
                 vertices[i] = (Vector3)triangles[i].position - (Vector3)triangles[i].normal * inset;
-                indices[i] = i;
-            }
-            var mesh = new Mesh();
-            if (vertices.Length > 65535) mesh.indexFormat = UnityEngine.Rendering.IndexFormat.UInt32;
-            mesh.vertices = vertices;
-            mesh.triangles = indices;
-            return mesh;
+            return vertices; // Mesh にするのはメインスレッド(FractureMeshUtility.CreateColliderMesh)
         }
     }
 }

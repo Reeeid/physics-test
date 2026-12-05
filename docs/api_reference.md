@@ -121,6 +121,7 @@
 
 ### ConvexBodyBuilder(internal static、ConvexCell.cs)
 切れ端(`Slice`: 三角形 + 1枚ごとの向こうの切れ端の番号)を1つの物にまとめる。
+- 専用スレッドで動くので Mesh は作らない。`Body.mesh` は `FractureMeshUtility.MeshArrays`、`Body.colliders` は当たり判定の頂点の配列(`Vector3[][]`)
 - `Build(List<Slice>, Matrix4x4 worldToSolid)` → `Body`(`mesh` / `center` / `volume` / `cells` / `colliders`)。残る塊用。合わせても凸のままの隣り合う切れ端は1つにまとめ、内側の面は描かない。平らな面の細い三角形は張り直す
 - `BuildPieces(List<Slice>, Matrix4x4 worldToSolid)` → `List<Body>`: 外れた破片用。見えている面だけを1つの形にし(`cells` は1個、`colliders` は null)、離れた部分は別の Body にする
 - `MeasureConvex(triangles, out volume, out centroid)`: 凸の塊の体積と重心
@@ -136,10 +137,17 @@
 - `Schedule(worldVertices, triangleIndices, seeds, bounds, grainAxis, grainStretch)`: メッシュ全体を1つの塊として、セルごとに1ジョブ
 - `Schedule(List<NativeArray<FractureVertex>> sourceTriangles, seeds, bounds, grainAxis, grainStretch)`: 凸の塊(ワールド座標)ごとに切る。「セル × 凸の塊」ごとに1ジョブ。渡した配列はタスクが Dispose する
 - `IsCompleted`
-- `BeginAssembly(totalVolume, minFragmentVolume, Matrix4x4 worldToSolid, ChipRequest? chip)`: ジョブの完了を待ち、島に分けて、何を作るかを決める(Mesh はまだ作らない。`worldToSolid` は立体テクスチャの座標の基準)。`chip` を渡すと欠ける壊れ方
-- `AssembleNext()` → `bool`: 破片・塊を1個だけ作る。全部作り終えたら true(ネイティブメモリも解放)
+- `BeginAssembly(totalVolume, minFragmentVolume, Matrix4x4 worldToSolid, ChipRequest? chip)`(メイン): ジョブの完了を待ち、結果を配列に写してネイティブメモリを解放する(`worldToSolid` は立体テクスチャの座標の基準。`chip` を渡すと欠ける壊れ方)
+- `Assemble()`(どのスレッドでも可。普通は `FractureWorker`): 島に分け、何を作るかを決めて、全部の形と頂点の配列を作る
+- `FinishAssembly()`(メイン): 配列から Mesh を作り、`Pieces` / `Parts` に入れる
 - `Pieces` / `Parts`: 作り終えた破片(`List<FracturePiece>`)と残る塊(`List<FracturePart>`)
-- `Complete(totalVolume, minFragmentVolume, worldToSolid)` → `List<FracturePiece>` / `Complete(..., ChipRequest? chip, out List<FracturePart> parts)`: 上を一度に済ませる
+- `Complete(totalVolume, minFragmentVolume, worldToSolid)` → `List<FracturePiece>` / `Complete(..., ChipRequest? chip, out List<FracturePart> parts)`: 上をその場で済ませる
+
+### FractureWorker(static)
+割れる処理の組み立てを受け持つ専用のスレッド(1本。頼まれた順に1件ずつ)。ここで動く処理は Unity のオブジェクトに触らない。
+- `Run(Action)` → `Work`: 仕事を頼む(スレッドが無ければ作る)
+- `Work.IsDone` / `Error`(例外が出たらここに入る)/ `Cancel()`(まだ始まっていなければ処理しない)
+- アプリの終了・ドメインのリロードで止まる
 - `struct ChipRequest { impactPoint, radius }`
 - `Dispose()`: ネイティブメモリを解放する(途中で物体が消えた時も)
 
@@ -154,7 +162,7 @@
 
 ### FractureMeshUtility(static)
 - `SolidUVChannel = 3`: 立体テクスチャの座標(xyz、元の物体のローカル軸・m)と縁からの近さ(w)を入れる UV チャンネル
-- `GetWorldVertices`、`BuildTriangleArray`、`BuildMesh(surface, caps, worldToSolid, out center)` / `BuildMesh(List surface, List caps, center, worldToSolid)`(サブメッシュ2つ)、`WriteSolidCoords(mesh, localToSolid)`(ジョブを通らないメッシュ用)、`BuildInsetColliderMesh`(当たり判定用に2mm内側へ縮める)、`GeneratePlanarUVs`、`BuildConvexHullMesh`
+- `GetWorldVertices`、`BuildTriangleArray`、`BuildMesh(surface, caps, worldToSolid, out center)` / `BuildMesh(List surface, List caps, center, worldToSolid)`(サブメッシュ2つ)、`BuildMeshArrays(...)` → `MeshArrays`(配列だけ。どのスレッドでも可)と `CreateMesh(MeshArrays)` / `CreateColliderMesh(Vector3[])`(メインスレッド)、`WriteSolidCoords(mesh, localToSolid)`(ジョブを通らないメッシュ用)、`BuildInsetColliderMesh`(当たり判定用に2mm内側へ縮める)、`GeneratePlanarUVs`、`BuildConvexHullMesh`
 
 ### ColliderBaker(static)
 破片の当たり判定の cook(`Physics.BakeMesh`)をジョブで並列に済ませる。

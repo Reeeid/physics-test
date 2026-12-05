@@ -83,11 +83,6 @@ namespace ChaosHotel.Physics.Fracture
 
         enum Stage { None, Computing, Assembling, Baking }
 
-        // 組み立て(破片・塊のメッシュ作り)に1回の呼び出しで使ってよい時間。超えたら次のフレームに続ける
-        // 凸の塊の多い物を割ると組み立てだけで数十msかかるので、1個ずつ作って数フレームに分ける(その間は元の物が見えたまま)
-        const double AssembleSliceMs = 1.0;
-        static readonly System.Diagnostics.Stopwatch assembleWatch = new System.Diagnostics.Stopwatch();
-
         // 立体テクスチャの座標の基準(このメッシュのローカル座標 → 元の物体の座標)。破片は親が設定する
         // 元の物体は未設定で、割れる時に「ローカル軸・メートル単位」(ローカル座標 × 拡大率)を基準にする
         internal bool hasSolidFrame;
@@ -109,7 +104,8 @@ namespace ChaosHotel.Physics.Fracture
         // 割れる途中の状態。途中で物体が消された時に後片付けするため保持しておく
         Stage stage;
         BreakContext context;
-        VoronoiFractureTask pendingTask;   // 1. 計算中のジョブ
+        VoronoiFractureTask pendingTask;   // 1. 計算中のジョブ / 2. 組み立て中
+        FractureWorker.Work assemblyWork;  // 2. 専用スレッドでの組み立て
         List<FracturePiece> pendingPieces; // 2. 作り終えた破片のメッシュ(入れ替えまで誰も持っていない)
         List<Mesh[]> pendingColliders;     // 2. 破片ごとの当たり判定用のメッシュ(cook 中。凸の塊ごとに1つ)
         List<FracturePart> pendingParts;   // 2. 欠ける壊れ方で残った塊(当たり判定は pendingColliders と一緒に cook する)
@@ -166,16 +162,7 @@ namespace ChaosHotel.Physics.Fracture
             // 割れる途中でシーン終了などで消された場合、ジョブの完了を待ってからネイティブメモリを解放し、
             // まだ破片に渡していないメッシュも破棄する(リーク防止)
             pendingTask?.Dispose();
-            if (stage == Stage.Assembling && pendingTask != null)
-            {
-                // 組み立ての途中で消えた: 作り終えた分のメッシュを破棄する
-                foreach (var piece in pendingTask.Pieces) Destroy(piece.mesh);
-                foreach (var part in pendingTask.Parts)
-                {
-                    Destroy(part.mesh);
-                    foreach (var mesh in part.colliders) Destroy(mesh);
-                }
-            }
+            assemblyWork?.Cancel(); // 組み立ての途中で消えた: 結果は捨てる(Mesh はまだ作っていないので破棄する物は無い)
             if (stage == Stage.Baking)
             {
                 bakeHandle.Complete();
@@ -396,26 +383,30 @@ namespace ChaosHotel.Physics.Fracture
                     VoronoiFractureTask.ChipRequest? chip = null;
                     if (context.chipRadius > 0f)
                         chip = new VoronoiFractureTask.ChipRequest { impactPoint = context.impactPoint, radius = context.chipRadius };
-                    // 何を作るかだけ決める(島に分け、外れる島と残る塊を決める)。メッシュは次の段階で少しずつ作る
+                    // ジョブの結果を写して(メイン)、組み立ては専用スレッドに頼む(島に分け、破片・塊の形と頂点の配列を作る)
                     using (CompleteMarker.Auto())
                         pendingTask.BeginAssembly(context.volumeAtBreak, minFragmentVolume, context.worldToSolid, chip);
+                    assemblyWork = FractureWorker.Run(pendingTask.Assemble);
                     stage = Stage.Assembling;
                     return StepResult.Progressed;
 
                 case Stage.Assembling:
                 {
-                    // 破片・塊を1個ずつ作る。時間を使い切ったら残りは次のフレーム(最低1個は作るので必ず進む)
-                    bool done;
-                    using (CompleteMarker.Auto())
-                    {
-                        assembleWatch.Restart();
-                        do done = pendingTask.AssembleNext();
-                        while (!done && assembleWatch.Elapsed.TotalMilliseconds < AssembleSliceMs);
-                    }
-                    if (!done) return StepResult.Progressed;
-
+                    if (!assemblyWork.IsDone) return StepResult.Waiting;
+                    var work = assemblyWork;
                     var task = pendingTask;
+                    assemblyWork = null;
                     pendingTask = null;
+                    if (work.Error != null)
+                    {
+                        // 組み立てで例外: 割れずにそのまま残す(また割れられるように戻す)
+                        Debug.LogException(work.Error, this);
+                        stage = Stage.None;
+                        broken = false;
+                        return StepResult.Finished;
+                    }
+                    // 配列から Mesh を作って(メイン)、当たり判定の下ごしらえを始める
+                    using (CompleteMarker.Auto()) task.FinishAssembly();
                     using (BakeMarker.Auto()) StartBaking(task.Pieces, task.Parts);
                     return StepResult.Progressed;
                 }

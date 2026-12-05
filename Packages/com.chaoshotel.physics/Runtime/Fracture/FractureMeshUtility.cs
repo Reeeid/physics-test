@@ -83,42 +83,78 @@ namespace ChaosHotel.Physics.Fracture
         }
 
         // 中心(メッシュの原点にするワールド座標)を指定して作る版。凸の塊の集まり(ConvexBodyBuilder)は体積の重心を中心にする
-        public static Mesh BuildMesh(List<FractureVertex> surface, List<FractureVertex> caps, Vector3 center, Matrix4x4 worldToSolid)
+        public static Mesh BuildMesh(List<FractureVertex> surface, List<FractureVertex> caps, Vector3 center, Matrix4x4 worldToSolid) =>
+            CreateMesh(BuildMeshArrays(surface, caps, center, worldToSolid));
+
+        // Mesh にする前の配列(どのスレッドでも作れる。Mesh を作るのはメインスレッドだけ)
+        // 組み立て(ConvexBodyBuilder)は専用のスレッドで動くので、そこでは配列まで作り、Mesh はメインスレッドで CreateMesh する
+        public sealed class MeshArrays
+        {
+            public Vector3[] vertices;
+            public Vector3[] normals;
+            public Vector2[] uv;
+            public Vector4[] solid;   // UV チャンネル3(立体テクスチャの座標と縁からの近さ)
+            public int[] surface;     // サブメッシュ0 の三角形
+            public int[] caps;        // サブメッシュ1 の三角形
+        }
+
+        // 配列を作る(スレッドに安全: Unity のオブジェクトに触らない)
+        public static MeshArrays BuildMeshArrays(List<FractureVertex> surface, List<FractureVertex> caps, Vector3 center, Matrix4x4 worldToSolid)
         {
             int surfaceCount = surface.Count - surface.Count % 3;
             int capCount = caps.Count - caps.Count % 3;
             int count = surfaceCount + capCount;
             Vector3 c = center;
 
-            var vertices = new Vector3[count];
-            var normals = new Vector3[count];
-            var uvs = new Vector2[count];
-            var solid = new Vector4[count];
-            var surfaceIndices = new int[surfaceCount];
-            var capIndices = new int[capCount];
+            var a = new MeshArrays
+            {
+                vertices = new Vector3[count],
+                normals = new Vector3[count],
+                uv = new Vector2[count],
+                solid = new Vector4[count],
+                surface = new int[surfaceCount],
+                caps = new int[capCount],
+            };
 
             void Write(int i, FractureVertex v)
             {
                 Vector3 world = v.position;
-                vertices[i] = world - c;
-                normals[i] = v.normal;
-                uvs[i] = v.uv;
+                a.vertices[i] = world - c;
+                a.normals[i] = v.normal;
+                a.uv[i] = v.uv;
                 Vector3 s = worldToSolid.MultiplyPoint3x4(world);
-                solid[i] = new Vector4(s.x, s.y, s.z, v.edge);
+                a.solid[i] = new Vector4(s.x, s.y, s.z, v.edge);
             }
-            for (int i = 0; i < surfaceCount; i++) { Write(i, surface[i]); surfaceIndices[i] = i; }
-            for (int i = 0; i < capCount; i++) { Write(surfaceCount + i, caps[i]); capIndices[i] = surfaceCount + i; }
+            for (int i = 0; i < surfaceCount; i++) { Write(i, surface[i]); a.surface[i] = i; }
+            for (int i = 0; i < capCount; i++) { Write(surfaceCount + i, caps[i]); a.caps[i] = surfaceCount + i; }
+            return a;
+        }
 
+        // 配列から Mesh を作る(メインスレッドのみ)
+        public static Mesh CreateMesh(MeshArrays a)
+        {
             var mesh = new Mesh();
-            if (count > 65535) mesh.indexFormat = UnityEngine.Rendering.IndexFormat.UInt32; // 頂点が多い時は32bitインデックスにする
-            mesh.vertices = vertices;
-            mesh.normals = normals;
-            mesh.uv = uvs;
-            mesh.SetUVs(SolidUVChannel, solid);
+            if (a.vertices.Length > 65535) mesh.indexFormat = UnityEngine.Rendering.IndexFormat.UInt32; // 頂点が多い時は32bitインデックスにする
+            mesh.vertices = a.vertices;
+            mesh.normals = a.normals;
+            mesh.uv = a.uv;
+            mesh.SetUVs(SolidUVChannel, a.solid);
             mesh.subMeshCount = 2;
-            mesh.SetTriangles(surfaceIndices, 0, false);
-            mesh.SetTriangles(capIndices, 1, false);
+            mesh.SetTriangles(a.surface, 0, false);
+            mesh.SetTriangles(a.caps, 1, false);
             mesh.RecalculateBounds();
+            return mesh;
+        }
+
+        // 当たり判定用の頂点(3頂点で1三角形)から Mesh を作る(メインスレッドのみ)
+        public static Mesh CreateColliderMesh(Vector3[] vertices)
+        {
+            var indices = new int[vertices.Length];
+            for (int i = 0; i < indices.Length; i++) indices[i] = i;
+            var mesh = new Mesh();
+            if (vertices.Length > 65535) mesh.indexFormat = UnityEngine.Rendering.IndexFormat.UInt32;
+            mesh.vertices = vertices;
+            mesh.triangles = indices;
             return mesh;
         }
 
