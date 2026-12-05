@@ -6,7 +6,7 @@ using UnityEngine;
 namespace ChaosHotel.Physics.Fracture
 {
     // 破片のメッシュ作りで共通して使う道具
-    public static class FractureMeshUtility
+    internal static class FractureMeshUtility
     {
         // 破片のメッシュの UV チャンネル3(TEXCOORD3)に入れる値: xyz = 元の物体の座標(m)、w = 縁からの近さ(1=縁、0=切り口の内側)
         //

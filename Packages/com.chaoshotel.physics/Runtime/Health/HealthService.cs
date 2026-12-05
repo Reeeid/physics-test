@@ -17,12 +17,12 @@ namespace ChaosHotel.Physics.Damage
 
         public int RegeneratingCount => regenerating.Count;
 
-        public void Track(Health health)
+        internal void Track(Health health)
         {
             if (health.NeedsRegen) regenerating.Add(health);
         }
 
-        public void Untrack(Health health)
+        internal void Untrack(Health health)
         {
             regenerating.Remove(health);
         }

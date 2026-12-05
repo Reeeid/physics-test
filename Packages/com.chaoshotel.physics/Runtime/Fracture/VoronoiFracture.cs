@@ -11,7 +11,7 @@ namespace ChaosHotel.Physics.Fracture
     // 3Dボロノイ分割の準備(種の置き方と、各セルを作る平面)
     // 衝突点の周りに「種」を偏らせて散らし、各種に一番近い領域(=ボロノイセル)ごとに元メッシュを切り出す
     // セルは「他の種との垂直二等分面」の交差なので必ず凸。組み合わせると元の形にぴったり戻る
-    public static class VoronoiFracture
+    internal static class VoronoiFracture
     {
         // 種を作る。1つ目は衝突点そのもの、残りは衝突点の周りに偏らせる(近いほど密=細かく割れる)
         public static List<Vector3> GenerateSeeds(Vector3 impactPoint, Bounds bounds, int count)
@@ -119,7 +119,7 @@ namespace ChaosHotel.Physics.Fracture
     // 欠けて残った塊・破片は覚えている凸の塊(ConvexCell)を1個ずつソースとして渡す
     // ジョブは「種のセル1個 × ソース1個」ごとに1個(= 切れ端1個)。どれも凸 ∩ 凸 なので結果も凸になり、切り口の作り方の前提が崩れない
     // ネイティブメモリを抱えているので、終わったら(または途中で物体が消えたら)必ずDisposeする
-    public sealed class VoronoiFractureTask : System.IDisposable
+    internal sealed class VoronoiFractureTask : System.IDisposable
     {
         // 切れ端1個分(種のセル cell ∩ ソース source)のジョブの出力
         struct Slice

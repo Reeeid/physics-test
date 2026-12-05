@@ -136,7 +136,7 @@ namespace ChaosHotel.Physics.Structure
     }
 
     // Sceneビューへの描画(ゲーム中とエディタのつながり表示で共通)
-    public static class StructureGizmos
+    internal static class StructureGizmos
     {
         public static readonly Color Anchor = new Color(0.2f, 0.8f, 1f);
         public static readonly Color Supported = new Color(0.3f, 0.9f, 0.3f);      // 小さく壊れる部材

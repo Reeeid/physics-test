@@ -14,7 +14,7 @@ namespace ChaosHotel.Physics.Fracture
     //
     // triangles: 3頂点で1つの三角形。座標は持ち主の物体のローカル(破片の中心が原点、軸は割れた瞬間のワールド軸)
     // 各頂点の face(FractureVertex.face): -1 = 元の表面、-2 = 見えている切り口、0以上 = 同じ物体の何番目の凸の塊との境目
-    public sealed class ConvexCell
+    internal sealed class ConvexCell
     {
         public FractureVertex[] triangles;
         public float volume;

@@ -13,9 +13,9 @@ namespace ChaosHotel.Physics.Fracture
 
         internal bool countedAsDebris; // FractureServiceの破片数の上限に数えられているか
 
-        public void Init(Mesh visual, Mesh collider, SharedMaterial sharedMaterial) => Init(visual, new[] { collider }, sharedMaterial);
+        internal void Init(Mesh visual, Mesh collider, SharedMaterial sharedMaterial) => Init(visual, new[] { collider }, sharedMaterial);
 
-        public void Init(Mesh visual, Mesh[] colliders, SharedMaterial sharedMaterial)
+        internal void Init(Mesh visual, Mesh[] colliders, SharedMaterial sharedMaterial)
         {
             visualMesh = visual;
             colliderMeshes = colliders;
@@ -24,7 +24,7 @@ namespace ChaosHotel.Physics.Fracture
         }
 
         // 破片数の上限の管理に登録する(サービスが無いシーンでは上限なし)
-        public void TrackAsDebris(FractureService fractureService)
+        internal void TrackAsDebris(FractureService fractureService)
         {
             service = fractureService;
             service?.RegisterDebris(this);
@@ -42,7 +42,7 @@ namespace ChaosHotel.Physics.Fracture
     }
 
     // 1回の破壊で作った、全破片で共有するマテリアル。使っている破片が全部消えたら破棄する(参照カウント)
-    public class SharedMaterial
+    internal class SharedMaterial
     {
         public Material Material { get; }
         int refCount;

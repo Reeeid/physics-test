@@ -15,7 +15,7 @@ namespace ChaosHotel.Physics.Fracture
     // face: この頂点の三角形がどの面か(3頂点とも同じ値)。欠けて残った塊を、凸の塊の集まりとして切り直すのに使う(→ ConvexCell)
     //   -1 = 元の表面、-2 = 見えている切り口、0以上 = 同じ物体の何番目の凸の塊との境目(外からは見えない面)
     //   ジョブは三角形を切っても値をそのまま運ぶだけ(切り口として新しく作る面は outCapVertices に分けて出す)
-    public struct FractureVertex
+    internal struct FractureVertex
     {
         public const int SurfaceFace = -1;
         public const int CutFace = -2;
@@ -51,7 +51,7 @@ namespace ChaosHotel.Physics.Fracture
     // やっていることは「元メッシュをセルの平面群でクリップし、切り口に蓋をする」だけ。Mesh自体はメインスレッドで作る
     // CompileSynchronously: エディタで初回だけBurst無しの遅い版で動いてしまうのを防ぐ(テスト時に正しい速さを見るため)
     [BurstCompile(CompileSynchronously = true)]
-    public struct FractureCellJob : IJob
+    internal struct FractureCellJob : IJob
     {
         [ReadOnly] public NativeArray<FractureVertex> triangles; // 元メッシュの全三角形(ワールド座標、3頂点で1つ)
         [ReadOnly] public NativeArray<float4> cellPlanes;        // このセルを作る平面。xyz=外向きの法線、w=距離。内側は dot(p, n) <= w

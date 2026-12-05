@@ -13,7 +13,7 @@ namespace ChaosHotel.Physics.Fracture
     // 入れ替えのフレームでは「下ごしらえ済みのメッシュを入れるだけ」にする。
     //
     // 注意: 後で MeshCollider に入れる時の convex と cookingOptions が、下ごしらえの時と同じでないと再計算になる(→ Options)
-    public static class ColliderBaker
+    internal static class ColliderBaker
     {
         // MeshCollider の既定と同じ組み合わせ。FragmentFactory も破片のコライダーにこれを設定する
         public const MeshColliderCookingOptions Options =

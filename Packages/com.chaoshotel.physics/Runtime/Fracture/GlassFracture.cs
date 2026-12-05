@@ -5,7 +5,7 @@ namespace ChaosHotel.Physics.Fracture
 {
     // ガラスの割れ方: 板を衝突点中心の2Dボロノイで割り、各セルを厚み方向に押し出して薄い破片にする
     // 3Dの切り出しより計算が軽いので、ジョブを使わず即座に終わる
-    public static class GlassFracture
+    internal static class GlassFracture
     {
         public static List<FracturePiece> Build(Vector3 impactPoint, Bounds bounds, int siteCount)
         {

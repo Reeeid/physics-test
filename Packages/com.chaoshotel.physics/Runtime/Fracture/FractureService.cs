@@ -31,7 +31,7 @@ namespace ChaosHotel.Physics.Fracture
         public int QueuedCount => queue.Count;
         public int InFlightCount => inFlight.Count;
 
-        public void Request(Breakable target) => queue.Enqueue(target);
+        internal void Request(Breakable target) => queue.Enqueue(target);
 
         // Breakable.BeginBreak が呼ぶ。以降の段階をこのサービスが進める
         internal void TrackInFlight(Breakable target) => inFlight.Add(target);
@@ -79,7 +79,7 @@ namespace ChaosHotel.Physics.Fracture
             }
         }
 
-        public void RegisterDebris(FragmentResources fragment)
+        internal void RegisterDebris(FragmentResources fragment)
         {
             if (fragment.countedAsDebris) return;
             fragment.countedAsDebris = true;
@@ -100,7 +100,7 @@ namespace ChaosHotel.Physics.Fracture
         }
 
         // 破片が消えた時に呼ばれる(2回呼ばれても1回分しか数えない)
-        public void UnregisterDebris(FragmentResources fragment)
+        internal void UnregisterDebris(FragmentResources fragment)
         {
             if (!fragment.countedAsDebris) return;
             fragment.countedAsDebris = false;

@@ -14,6 +14,11 @@
 | `Editor/` | ChaosHotel.Physics.Editor(Editor のみ) | `ChaosHotel.Physics.Editor` |
 | `Samples/` | ChaosHotel.Physics.Samples | `ChaosHotel.Physics.Samples` |
 
+### 公開範囲
+パッケージの外(友人のプロジェクト・ゲーム側)から使えるのは、部品として付けるコンポーネント・設定・サービスだけ。破壊の計算や構造グラフなどの内部の部品は `internal`(`Runtime/AssemblyInfo.cs` の `InternalsVisibleTo` で、パッケージの Editor・Samples・Tests からは使える)。下の見出しに **(internal)** と付けたものは内部。
+- 公開: `Breakable` / `FractureMaterialProfile` / `FractureService` / `FragmentResources` / `FractureShaders`、`Health` / `DamageInfo` / `ImpactDamage` / `HealthService`、`StructuralMember` / `StructureService`、`Grabber` / `GrabberMouseInput` / `Grabbable`、`ChaosPhysicsServices` / `RegisterChaosPhysics`
+- サービスの登録・解除(`FractureService.Request` / `RegisterDebris`、`HealthService.Track`、`StructureService.Register` / `Replace` など)と `FragmentResources.Init` / `TrackAsDebris`、`FractureMaterialProfile.ToSettings` も内部(コンポーネントが自分で呼ぶ)
+
 凡例:
 - **[Inspector]**: Inspector で設定する public フィールド(括弧内は既定値)
 - **[Inject]**: VContainer が呼ぶ
@@ -110,13 +115,13 @@
 - `static GetDefault(Breakable.FragmentMaterial)`: コード内で作る既定値(木 / 石 / ガラス)。Play の開始時に作り直す
 - `ToSettings()` → `FractureSettings`(1回の破壊で使う値のコピー)
 
-### struct FracturePart
+### struct FracturePart  **(internal)**
 欠けて残った塊1個。`mesh`(表面 + 外から見える切り口。中心が原点)、`center`、`volume`、`colliders`(凸の塊ごとの当たり判定。中心基準・内側に縮めてある)、`convexCells`(次に割る時のための凸の塊)。
 
-### struct FracturePiece
+### struct FracturePiece  **(internal)**
 計算済みの破片1個。`mesh`(中心を原点にしたローカル座標。ボロノイはサブメッシュ0 = 表面、1 = 切り口)、`center`(ワールド)、`volume`、`cell`(ボロノイのセル番号。他は -1)、`neighbors`(切り口を共有する隣のセル。他は null)、`convexCells`(ボロノイの破片の形を凸の塊の集まりとして覚えたもの。他は null)、`colliders`(凸の塊ごとの当たり判定。null なら見た目のメッシュから1つ作る)。
 
-### class ConvexCell(ConvexCell.cs)
+### class ConvexCell(ConvexCell.cs)  **(internal)**
 割れてできた物の形を作る凸の塊1つ。`triangles`(`FractureVertex[]`。持ち主のローカル座標、3頂点で1枚。`face` に面の札)、`volume`。仕組みは [physics/02 §5](physics/02_voronoi_fracture.md)。
 
 ### ConvexBodyBuilder(internal static、ConvexCell.cs)
@@ -126,13 +131,13 @@
 - `BuildPieces(List<Slice>, Matrix4x4 worldToSolid)` → `List<Body>`: 外れた破片用。見えている面だけを1つの形にし(`cells` は1個、`colliders` は null)、離れた部分は別の Body にする
 - `MeasureConvex(triangles, out volume, out centroid)`: 凸の塊の体積と重心
 
-### VoronoiFracture(static)
+### VoronoiFracture(static)  **(internal)**
 - `GenerateSeeds(Vector3 impact, Bounds, int count)`: 衝突点の周りに偏らせた種
 - `GenerateChipSeeds(Vector3 impact, Bounds, int count, float chipRadius)`: 欠ける範囲(半径 1.5 × chipRadius の球)の中に一様に置いた種
 - `GetGrainAxis(Transform, Mesh)`: 一番長い辺の向き(木目)
 - `BuildCellPlanes(seeds, cellIndex, bounds, grainAxis, grainStretch, List<float4> planes, List<int> owners)`: セルを作る平面(外形6面 + 垂直二等分面。木目方向に伸ばす変換込み)。`owners` はその平面がどの種との二等分面か(外形は -1)
 
-### VoronoiFractureTask : IDisposable
+### VoronoiFractureTask : IDisposable  **(internal)**
 ボロノイ1回分のジョブの発行と回収。
 - `Schedule(worldVertices, triangleIndices, seeds, bounds, grainAxis, grainStretch)`: メッシュ全体を1つの塊として、セルごとに1ジョブ
 - `Schedule(List<NativeArray<FractureVertex>> sourceTriangles, seeds, bounds, grainAxis, grainStretch, Vector3 sliceCenter = default, float sliceRadius = 0)`: 凸の塊(ワールド座標)ごとに切る。「セル × 凸の塊」ごとに1ジョブ。渡した配列はタスクが Dispose する。`sliceRadius > 0` なら、外接球がその球に掛からない凸の塊は切らずにそのまま通す(欠ける時用。→ physics/02 §5)
@@ -143,7 +148,7 @@
 - `Pieces` / `Parts`: 作り終えた破片(`List<FracturePiece>`)と残る塊(`List<FracturePart>`)
 - `Complete(totalVolume, minFragmentVolume, worldToSolid)` → `List<FracturePiece>` / `Complete(..., ChipRequest? chip, out List<FracturePart> parts)`: 上をその場で済ませる
 
-### FractureWorker(static)
+### FractureWorker(static)  **(internal)**
 割れる処理の組み立てを受け持つ専用のスレッド(1本。頼まれた順に1件ずつ)。ここで動く処理は Unity のオブジェクトに触らない。
 - `Run(Action)` → `Work`: 仕事を頼む(スレッドが無ければ作る)
 - `Work.IsDone` / `Error`(例外が出たらここに入る)/ `Cancel()`(まだ始まっていなければ処理しない)
@@ -152,25 +157,25 @@
 - `struct ChipRequest { impactPoint, radius }`
 - `Dispose()`: ネイティブメモリを解放する(途中で物体が消えた時も)
 
-### FractureCellJob : IJob  `[BurstCompile]` / struct FractureVertex
+### FractureCellJob : IJob  `[BurstCompile]` / struct FractureVertex  **(internal)**
 1セルの切り出し。入力は `triangles` / `cellPlanes` / `planeOwners` / `meshCenter` / `meshExtent`、出力は `outVertices`(表面)/ `outCapVertices`(切り口)/ `outNeighbors`(隣のセル)/ `outCapOwners`(切り口1枚ごとの (向こうのセル, 頂点数))。三角形は3頂点で1つ。`FractureVertex` は position / normal / uv / edge(縁からの近さ)/ face(面の札。`SurfaceFace = -1` 表面、`CutFace = -2` 見えている切り口、0 以上 = その番号の凸の塊に接している内側の面)。
 
-### GlassFracture(static)
+### GlassFracture(static)  **(internal)**
 `Build(Vector3 impact, Bounds, int siteCount)` → `List<FracturePiece>`
 
-### ChunkFracture(static)
+### ChunkFracture(static)  **(internal)**
 `Build(Vector3 impact, Bounds, int count, float jitter)` → `List<FracturePiece>`(メッシュが無い物用)
 
-### FractureMeshUtility(static)
+### FractureMeshUtility(static)  **(internal)**
 - `SolidUVChannel = 3`: 立体テクスチャの座標(xyz、元の物体のローカル軸・m)と縁からの近さ(w)を入れる UV チャンネル
 - `GetWorldVertices`、`BuildTriangleArray`、`BuildMesh(surface, caps, worldToSolid, out center)` / `BuildMesh(List surface, List caps, center, worldToSolid)`(サブメッシュ2つ)、`BuildMeshArrays(...)` → `MeshArrays`(配列だけ。どのスレッドでも可)と `CreateMesh(MeshArrays)` / `CreateColliderMesh(Vector3[])`(メインスレッド)、`WriteSolidCoords(mesh, localToSolid)`(ジョブを通らないメッシュ用)、`BuildInsetColliderMesh`(当たり判定用に2mm内側へ縮める)、`GeneratePlanarUVs`、`BuildConvexHullMesh`
 
-### ColliderBaker(static)
+### ColliderBaker(static)  **(internal)**
 破片の当たり判定の cook(`Physics.BakeMesh`)をジョブで並列に済ませる。
 - `Options`: cook の設定。MeshCollider にも同じ値を設定しないと再計算になる
 - `Schedule(IReadOnlyList<Mesh>, out NativeArray<EntityId> ids)` → `JobHandle`(完了後に ids を Dispose する)
 
-### FragmentFactory(static)
+### FragmentFactory(static)  **(internal)**
 - `struct Spawn`: settings / material(SharedMaterial)/ interiorMaterial / mesh / colliderMeshes(cook 済み。凸の塊ごとに1つ)/ position / rotation / volume / mass / velocity / angularVelocity / kick(割れた時に弾かれる速度)
 - `FragmentMass(density, volume)`: 密度 × 体積(下限 0.05)
 - `EnergyKick(settings, impactPoint, excessEnergy, centers, masses, kicks)`: 余ったエネルギーの `kineticEfficiency` 倍を、衝突点に近い破片ほど多く配って速度にする
@@ -181,7 +186,7 @@
 ### FractureShaders(static)
 - `DefaultLit`: コードでマテリアルを作る時のシェーダー。URP/Lit → Standard → Sprites/Default → UI/Default → Unlit/Color の順に探し、どれも無ければエラー表示用(ピンク)。破片の代わりの色・サンプルの建物・TestShooter の弾で使う
 
-### FragmentResources : MonoBehaviour / class SharedMaterial
+### FragmentResources : MonoBehaviour / class SharedMaterial(SharedMaterial は **internal**)
 破片が消える時に、メッシュ2つを破棄し、マテリアルの参照を返す。
 - `FragmentResources.Init(visual, collider, SharedMaterial)` / `Init(visual, Mesh[] colliders, SharedMaterial)`(欠けて残った塊は当たり判定が複数)
 - `FragmentResources.TrackAsDebris(FractureService)`
@@ -202,7 +207,7 @@
 - `static ComputeBounds(GameObject)`: トリガー以外のコライダー全体の AABB
 - Awake で Rigidbody を Kinematic にする(無ければ 密度 × 体積 の質量で追加する)
 
-### StructureGraph
+### StructureGraph  **(internal)**
 ゲーム中とエディタで共通のグラフ。
 - 定数: `ContactTolerance = 0.03`、`MaxLateralHops = 2`
 - `Node`
@@ -219,7 +224,7 @@
 - `Nodes`、`Register(StructuralMember)`、`Unregister(StructuralMember)`
 - `Replace(StructuralMember original, IReadOnlyList<StructuralMember> parts)`: 欠けて残った塊で元の部材を置き換える(支えの種類・最初の支えの数を引き継ぐ)
 
-### StructureGizmos(static)
+### StructureGizmos(static)  **(internal)**
 `NodeColor(node)`、`DrawNode(node, falling)`、色の定数(Anchor / Supported / SupportedLarge / Hanging / Unsupported / BearingLine / LateralLine)
 
 ### StructurePreview(Editor/、名前空間 ChaosHotel.Physics.Editor、static、`[InitializeOnLoad]`)

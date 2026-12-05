@@ -4,7 +4,7 @@ using UnityEngine;
 namespace ChaosHotel.Physics.Fracture
 {
     // 予備の割れ方: 元メッシュの情報が無い物体用。外形の箱を分割し、各箱に収まるゴツゴツした塊を新しく作る
-    public static class ChunkFracture
+    internal static class ChunkFracture
     {
         struct Box
         {

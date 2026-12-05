@@ -14,7 +14,7 @@ namespace ChaosHotel.Physics.Fracture
     // 決まり: ここで動く処理は Unity のオブジェクト(Mesh・Transform など)に触らない。Mesh を作るのは結果を受け取ったメインスレッド
     //
     // スレッドは1本だけ。頼まれた順に1件ずつ処理する(同時に割れた物が多くても、CPU のコアを奪い合わない)
-    public static class FractureWorker
+    internal static class FractureWorker
     {
         // 頼んだ仕事1件。IsDone になったら Error を確かめてから結果を使う
         public sealed class Work

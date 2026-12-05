@@ -17,7 +17,7 @@ namespace ChaosHotel.Physics.Structure
     //                 大きく … 最初にあった支えが1つでも消えたら落ちる(梁・床。上に載っている物へ連鎖する)
     //                 小さく … 支えが全部消えた時だけ落ちる(柱・間仕切り。周りだけで止まる)
     //                 (角の柱を抜く → その柱に載っていた梁が落ちる → その梁に載っていた床が落ちる → 床に立っていた上の階の…)
-    public class StructureGraph
+    internal class StructureGraph
     {
         public const float ContactTolerance = 0.03f; // これ以下の隙間なら触れているとみなす(3cm)
         public const int MaxLateralHops = 2;         // 横付けの部材の先に、さらに横付けできる段数

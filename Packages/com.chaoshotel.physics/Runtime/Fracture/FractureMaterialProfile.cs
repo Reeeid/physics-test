@@ -136,7 +136,7 @@ namespace ChaosHotel.Physics.Fracture
         }
 
         // 1回の破壊で使う設定の値をまとめて取り出す(密度だけは物体ごとに上書きされることがある)
-        public FractureSettings ToSettings()
+        internal FractureSettings ToSettings()
         {
             return new FractureSettings
             {
@@ -160,7 +160,7 @@ namespace ChaosHotel.Physics.Fracture
     }
 
     // 1回の破壊で使う設定値のコピー(ScriptableObjectを直接書き換えないように値で持ち回る)
-    public struct FractureSettings
+    internal struct FractureSettings
     {
         public FractureMaterialProfile.BreakPattern pattern;
         public float toughness;
@@ -180,7 +180,7 @@ namespace ChaosHotel.Physics.Fracture
     }
 
     // 欠ける壊れ方で残った塊1個分(切り口でつながったセルをまとめたもの)。メッシュは中心を原点、軸は割れた瞬間のワールド軸
-    public struct FracturePart
+    internal struct FracturePart
     {
         public Mesh mesh;        // 全セルの表面 + 外から見える切り口(サブメッシュ0 = 表面、1 = 切り口)
         public Vector3 center;
@@ -191,7 +191,7 @@ namespace ChaosHotel.Physics.Fracture
 
     // 計算済みの破片1個分(メッシュはこの中心を原点にしたローカル座標。軸は割れた瞬間のワールド軸)
     // ボロノイの破片は、メッシュがサブメッシュ0 = 元の表面、サブメッシュ1 = 切り口 の2つを持つ(ガラス・予備の塊は1つ)
-    public struct FracturePiece
+    internal struct FracturePiece
     {
         public Mesh mesh;
         public Vector3 center;

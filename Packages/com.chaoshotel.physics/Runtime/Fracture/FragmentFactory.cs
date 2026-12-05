@@ -4,7 +4,7 @@ using ChaosHotel.Physics.Grab;
 namespace ChaosHotel.Physics.Fracture
 {
     // 計算済みの破片(メッシュ)から、見た目・当たり判定・物理を持ったGameObjectを組み立てる
-    public static class FragmentFactory
+    internal static class FragmentFactory
     {
         // 破片1個の生成に必要な情報
         public struct Spawn

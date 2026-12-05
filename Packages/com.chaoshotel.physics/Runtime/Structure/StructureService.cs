@@ -31,9 +31,9 @@ namespace ChaosHotel.Physics.Structure
         readonly List<(StructuralMember member, float time)> falling = new List<(StructuralMember, float)>();
         bool dirty;
 
-        public IReadOnlyList<StructureGraph.Node> Nodes => graph.Nodes;
+        internal IReadOnlyList<StructureGraph.Node> Nodes => graph.Nodes;
 
-        public void Register(StructuralMember member)
+        internal void Register(StructuralMember member)
         {
             if (member.node != null) return;
             member.node = graph.Add(member, member.WorldBounds);
@@ -49,7 +49,7 @@ namespace ChaosHotel.Physics.Structure
         //   ・最初にあった支えの数も引き継ぐ → 両端で支えられていた梁が折れると、片側だけに載った片割れは落ちる
         //   ・同じ部材から分かれた塊同士はつながない
         // 塊のつながりの検出は、他の新しい部材と同じく次の Tick でまとめて行う
-        public void Replace(StructuralMember original, IReadOnlyList<StructuralMember> parts)
+        internal void Replace(StructuralMember original, IReadOnlyList<StructuralMember> parts)
         {
             var old = original.node;
             bool inherit = old != null && old.modeDecided;
@@ -70,7 +70,7 @@ namespace ChaosHotel.Physics.Structure
             }
         }
 
-        public void Unregister(StructuralMember member)
+        internal void Unregister(StructuralMember member)
         {
             if (member.node == null) return;
             graph.Remove(member.node);
