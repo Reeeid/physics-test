@@ -89,8 +89,8 @@
 | ボロノイの切り出し | Burstジョブ(並列) | 主な負荷。メインスレッドは待たない |
 | Mesh作成・入れ替え | メインスレッド | 破片数 × 頂点数 |
 | 割り始め | `Breakable.BeginBreak`(メインスレッド) | ジョブの入力の用意。重ならない「セル × 凸の塊」は投げない。1フレーム2msまで |
-| 組み立て | `VoronoiFractureTask.Assemble`(専用スレッド `FractureWorker`)+ `FinishAssembly`(メイン、Mesh 作成のみ) | メインスレッドは結果を写すのと Mesh を作るだけ。爆弾10回で1フレーム最大 2ms |
-| 凸の塊のまとめ直し | `ConvexBodyBuilder.Build`(メインスレッド) | 隣の組ごとに1回だけ判定。穴だらけの石の壁に25発撃って、1フレーム数ms(直す前は1回 7 秒かかった。→ [02 §5](02_voronoi_fracture.md)) |
+| 組み立て | `VoronoiFractureTask.Assemble`(専用スレッド `FractureWorker`)+ `FinishAssembly`(メイン、Mesh 作成のみ) | メインスレッドは結果を写すのと Mesh を作るだけ。爆弾10回で1フレーム最大 2ms。欠ける時は当たった所の近くの凸の塊だけ切り直す(→ [02 §5](02_voronoi_fracture.md)) |
+| 凸の塊のまとめ直し | `ConvexBodyBuilder.Build`(専用スレッド) | 隣の組ごとに1回だけ判定。穴だらけの石の壁に25発撃って、1フレーム数ms(直す前は1回 7 秒かかった。→ [02 §5](02_voronoi_fracture.md)) |
 | 凸コライダーの生成 | `ColliderBaker`(ジョブで並列に cook) | 入れ替えのフレームでは入れるだけ。破片39個で 4.8ms → 0.2ms(メインスレッド) |
 | 破壊の件数 | FractureService | 始めるのは1フレーム最大20件。進めるのは1フレーム2msまで |
 | 構造の再計算 | StructureService | グラフが変わったフレームだけ O(N) |
@@ -111,7 +111,7 @@
 計測は Profiler の CPU Usage で「Scripts」と「Physics」を見る。Burst化の前後で Scripts のスパイクが大きく減ったことを確認済み。
 
 重い所を見分けるための目印(ProfilerMarker)が付いている。Hierarchy に次の名前で出る:
-`Chaos.Fracture.Step` / `Chaos.Fracture.Begin`(FractureService)、`Chaos.Breakable.ToWorld` / `Schedule`(割り始め)、`Chaos.Breakable.Complete`(組み立て)/ `StartBaking` / `Spawn`、`Chaos.Voronoi.BuildBody`、`Chaos.Convex.Merge` / `Output` / `Simplify`(凸の塊のまとめ直しと面の張り直し)、`Chaos.Structure.Discover` / `Solve`、`Chaos.Health.Tick`
+`Chaos.Fracture.Step` / `Chaos.Fracture.Begin`(FractureService)、`Chaos.Breakable.ToWorld` / `Schedule`(割り始め)、`Chaos.Breakable.Complete`(組み立て)/ `StartBaking` / `Spawn`、`Chaos.Voronoi.Assemble` / `BuildBody`(専用スレッド。Profiler の Timeline で「ChaosHotel > FractureWorker」のスレッドに出る)、`Chaos.Convex.Merge` / `Output` / `Simplify`(凸の塊のまとめ直しと面の張り直し)、`Chaos.Structure.Discover` / `Solve`、`Chaos.Health.Tick`
 
 ## 今後の課題
 

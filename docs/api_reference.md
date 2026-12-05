@@ -135,7 +135,7 @@
 ### VoronoiFractureTask : IDisposable
 ボロノイ1回分のジョブの発行と回収。
 - `Schedule(worldVertices, triangleIndices, seeds, bounds, grainAxis, grainStretch)`: メッシュ全体を1つの塊として、セルごとに1ジョブ
-- `Schedule(List<NativeArray<FractureVertex>> sourceTriangles, seeds, bounds, grainAxis, grainStretch)`: 凸の塊(ワールド座標)ごとに切る。「セル × 凸の塊」ごとに1ジョブ。渡した配列はタスクが Dispose する
+- `Schedule(List<NativeArray<FractureVertex>> sourceTriangles, seeds, bounds, grainAxis, grainStretch, Vector3 sliceCenter = default, float sliceRadius = 0)`: 凸の塊(ワールド座標)ごとに切る。「セル × 凸の塊」ごとに1ジョブ。渡した配列はタスクが Dispose する。`sliceRadius > 0` なら、外接球がその球に掛からない凸の塊は切らずにそのまま通す(欠ける時用。→ physics/02 §5)
 - `IsCompleted`
 - `BeginAssembly(totalVolume, minFragmentVolume, Matrix4x4 worldToSolid, ChipRequest? chip)`(メイン): ジョブの完了を待ち、結果を配列に写してネイティブメモリを解放する(`worldToSolid` は立体テクスチャの座標の基準。`chip` を渡すと欠ける壊れ方)
 - `Assemble()`(どのスレッドでも可。普通は `FractureWorker`): 島に分け、何を作るかを決めて、全部の形と頂点の配列を作る
@@ -148,6 +148,7 @@
 - `Run(Action)` → `Work`: 仕事を頼む(スレッドが無ければ作る)
 - `Work.IsDone` / `Error`(例外が出たらここに入る)/ `Cancel()`(まだ始まっていなければ処理しない)
 - アプリの終了・ドメインのリロードで止まる
+- Profiler にスレッド「ChaosHotel > FractureWorker」として登録してある
 - `struct ChipRequest { impactPoint, radius }`
 - `Dispose()`: ネイティブメモリを解放する(途中で物体が消えた時も)
 

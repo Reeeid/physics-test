@@ -82,12 +82,18 @@ namespace ChaosHotel.Physics.Fracture
 
         static void Loop(BlockingCollection<Work> q)
         {
+            // プロファイラにこのスレッドを登録する(登録しないと、ここで動く処理の目印が記録されない)
+            UnityEngine.Profiling.Profiler.BeginThreadProfiling("ChaosHotel", "FractureWorker");
             try
             {
                 foreach (var work in q.GetConsumingEnumerable()) work.Run();
             }
             catch (ObjectDisposedException) { } // 止めた
             catch (ThreadAbortException) { }    // ドメインのリロードで止められた
+            finally
+            {
+                UnityEngine.Profiling.Profiler.EndThreadProfiling();
+            }
         }
 
         static void OnDomainUnload(object sender, EventArgs e) => Stop();

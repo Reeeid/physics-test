@@ -147,6 +147,16 @@ namespace ChaosHotel.Physics.Fracture
         JobHandle handle;
         bool disposed;
 
+        // 切らずにそのまま使う凸の塊(欠ける時、当たった所から遠いもの)
+        //   欠ける時に大きな塊を毎回まるごと切り直すと、遠くの凸の塊まで外側の大きなセルの境目で細かく切られ、
+        //   組み立てでまたくっつけ直す(大きな物ほど遅い)。遠い塊はどうせ残る塊の一部なので、切らずにそのまま通す
+        //   そのまま通した塊は、どの種のセルにも入れず「残り」という仮のセル(番号 = cellCount)に入れる
+        bool[] passThrough;                       // ソースごと: そのまま通すか
+        readonly List<int> passSources = new List<int>();
+        Vector3[] squashedSeeds;                  // 点がどのセルにあるかを調べる用(木目方向に縮めた空間での種)
+        Vector3 grainAxis;
+        float grainSquash = 1f;
+
         public bool IsCompleted => handle.IsCompleted;
 
         // 元の物体用: メッシュ全体を1つのソースにする(face は全部「元の表面」)
@@ -158,11 +168,18 @@ namespace ChaosHotel.Physics.Fracture
         }
 
         // 凸の塊の集まり用: 各ソースは閉じた凸の立体の三角形(ワールド座標、3頂点で1つ)。所有権はこのタスクに移る
+        //   sliceRadius > 0 なら、外接球が「sliceCenter から sliceRadius の球」に掛からない凸の塊は切らずにそのまま通す(欠ける時用)
         public void Schedule(List<NativeArray<FractureVertex>> sourceTriangles, List<Vector3> seeds, Bounds bounds,
-            Vector3 grainAxis, float grainStretch)
+            Vector3 grainAxis, float grainStretch, Vector3 sliceCenter = default, float sliceRadius = 0f)
         {
             sources.AddRange(sourceTriangles);
             cellCount = seeds.Count;
+
+            // 点 → セルを調べる用。セルは木目方向に縮めた空間での「一番近い種」の領域(BuildCellPlanes と同じ)
+            this.grainAxis = grainAxis.normalized;
+            grainSquash = 1f / Mathf.Max(1f, grainStretch);
+            squashedSeeds = new Vector3[seeds.Count];
+            for (int i = 0; i < seeds.Count; i++) squashedSeeds[i] = Squash(seeds[i]);
 
             // 凸の塊ごとの外接球。セルの平面のどれか1枚より完全に外にある塊は、そのセルと重ならないのでジョブを出さない
             // (凸の塊が多い大きな物を割ると、「セル × 凸の塊」の組のほとんどは重ならない。全部にジョブとメモリを用意すると、
@@ -181,6 +198,17 @@ namespace ChaosHotel.Physics.Fracture
                 sphereRadius[s] = math.sqrt(r2) + 0.001f;
             }
 
+            passThrough = new bool[sources.Count];
+            if (sliceRadius > 0f && sources.Count > 1)
+            {
+                for (int s = 0; s < sources.Count; s++)
+                {
+                    if (math.distance(sphereCenter[s], (float3)sliceCenter) <= sliceRadius + sphereRadius[s]) continue;
+                    passThrough[s] = true;
+                    passSources.Add(s);
+                }
+            }
+
             var handles = new NativeArray<JobHandle>(seeds.Count * sources.Count, Allocator.Temp);
             var planeList = new List<float4>();
             var ownerList = new List<int>();
@@ -197,6 +225,7 @@ namespace ChaosHotel.Physics.Fracture
 
                 for (int s = 0; s < sources.Count; s++)
                 {
+                    if (passThrough[s]) continue;
                     if (sources.Count > 1 && OutsideAnyPlane(planeList, sphereCenter[s], sphereRadius[s])) continue;
                     var slice = new Slice
                     {
@@ -245,6 +274,7 @@ namespace ChaosHotel.Physics.Fracture
             public FractureVertex[] surface;
             public FractureVertex[] caps;
             public int2[] capOwners;
+            public bool pristine;      // 切らずにそのまま通した凸の塊(前回の形のまま)
         }
 
         // 島: 1つのセルの中で、つながっている切れ端の集まり
@@ -323,6 +353,18 @@ namespace ChaosHotel.Physics.Fracture
                     capOwners = slice.capOwners.AsArray().ToArray(),
                 });
             }
+            foreach (int src in passSources)
+            {
+                data.Add(new SliceData
+                {
+                    cell = cellCount, // 仮のセル「残り」
+                    source = src,
+                    surface = sources[src].ToArray(),
+                    caps = System.Array.Empty<FractureVertex>(),
+                    capOwners = System.Array.Empty<int2>(),
+                    pristine = true,
+                });
+            }
             Dispose(); // ネイティブメモリはもう要らない
         }
 
@@ -333,6 +375,7 @@ namespace ChaosHotel.Physics.Fracture
         // worldToSolid: 割れた瞬間のワールド座標 → 元の物体の座標(立体テクスチャ用。→ FractureMeshUtility.SolidUVChannel)
         public void Assemble()
         {
+            using var _ = AssembleMarker.Auto();
             float totalVolume = assemblyTotalVolume, minFragmentVolume = assemblyMinVolume;
             var chip = assemblyChip;
             var slices = data; // 以下は写した配列を読む(ネイティブの slices には触らない)
@@ -394,11 +437,35 @@ namespace ChaosHotel.Physics.Fracture
                 islandOf[i] = index;
             }
 
+            // 「残り」(そのまま通した塊)と、切った塊の切れ端との境目のつながり。セルをまたぐので島には入れず、島同士の隣として扱う
+            //   切った塊の側: 向こう側がそのまま通した塊なら、「残り」のセルの切れ端
+            //   そのまま通した塊の側: 向こう側が切った塊なら、境目の三角形の重心が入っているセルの切れ端(TargetCell)
+            // 「残り」の島と、それに接する島は外さない(遠くの大きな部分なので、どのみち残る塊になる)。小さくても捨てない
+            var extra = new List<int>[n];
+            var forced = new bool[islands.Count];
+            foreach (int i in sliceAt.Values)
+            {
+                var slice = slices[i];
+                if (slice.pristine) forced[islandOf[i]] = true;
+                for (int t = 0; t + 2 < slice.surface.Length; t += 3)
+                {
+                    int face = slice.surface[t].face;
+                    if (face < 0 || passThrough == null || face >= passThrough.Length) continue;
+                    if (slice.pristine == passThrough[face]) continue; // 同じ側同士は島の中のつながり(上で済み)
+                    int cell = TargetCell(slice.cell, face, Centroid(slice.surface, t));
+                    if (!sliceAt.TryGetValue(Key(cell, face), out int j)) continue;
+                    (extra[i] ??= new List<int>()).Add(j);
+                    (extra[j] ??= new List<int>()).Add(i);
+                    forced[islandOf[i]] = forced[islandOf[j]] = true;
+                }
+            }
+
             // 小さすぎる島は捨てる。捨てた島との境目は「見える切り口」になる(sliceAt から消すと、向こう側が無い扱いになる)
             var used = new List<int>();
             for (int k = 0; k < islands.Count; k++)
             {
                 var island = islands[k];
+                if (forced[k]) { used.Add(k); continue; }
                 if (island.volume < totalVolume * 0.0005f || island.volume < minFragmentVolume)
                 {
                     foreach (int i in island.slices) sliceAt.Remove(Key(slices[i].cell, slices[i].source));
@@ -419,6 +486,7 @@ namespace ChaosHotel.Physics.Fracture
                 float nearestDist = float.MaxValue, nearestSeedDist = float.MaxValue;
                 foreach (int k in used)
                 {
+                    if (forced[k]) continue;
                     float d = Vector3.Distance(islands[k].center, request.impactPoint);
                     if (d <= request.radius) detached[k] = true;
                     if (d < nearestDist) { nearestDist = d; nearest = k; }
@@ -442,6 +510,9 @@ namespace ChaosHotel.Physics.Fracture
                     var slice = slices[i];
                     foreach (var owner in slice.capOwners)
                         if (owner.x >= 0 && sliceAt.TryGetValue(Key(owner.x, slice.source), out int j)) result.Add(islandOf[j]);
+                    if (extra[i] != null)
+                        foreach (int j in extra[i])
+                            result.Add(islandOf[j]); // つながりのある島は外さず捨てないので、必ず使われている
                 }
                 return result;
             }
@@ -451,7 +522,8 @@ namespace ChaosHotel.Physics.Fracture
             {
                 if (!detached[k]) continue;
                 var cells = new HashSet<int>();
-                foreach (int other in NeighborIslands(islands[k])) if (islands[other].cell != islands[k].cell) cells.Add(islands[other].cell);
+                foreach (int other in NeighborIslands(islands[k]))
+                    if (islands[other].cell != islands[k].cell && islands[other].cell < cellCount) cells.Add(islands[other].cell);
                 orders.Add(new BuildOrder { slices = islands[k].slices, isPart = false, cell = islands[k].cell, neighbors = cells });
             }
 
@@ -529,6 +601,38 @@ namespace ChaosHotel.Physics.Fracture
 
         static long Key(int cell, int source) => ((long)cell << 32) | (uint)source;
 
+        // 境目の面の向こう側(ソース face)の切れ端が、どのセルにあるか
+        //   ・向こうがそのまま通した塊 → 「残り」のセル
+        //   ・こちらが切った塊 → 同じセル(同じセルの平面で切ったので、境目の向こうも同じセルに入っている)
+        //   ・こちらがそのまま通した塊で、向こうが切った塊 → 境目の三角形の重心が入っているセル
+        //     (こちらの三角形は前回の形のままなので、向こうの切れ端の境目と1対1には対応しない。重心で一番近いものを選ぶ)
+        int TargetCell(int fromCell, int face, Vector3 point)
+        {
+            if (passThrough != null && face < passThrough.Length && passThrough[face]) return cellCount;
+            if (fromCell != cellCount) return fromCell;
+            return CellOf(point);
+        }
+
+        // 点が入っているセル(木目方向に縮めた空間で一番近い種)
+        int CellOf(Vector3 point)
+        {
+            Vector3 p = Squash(point);
+            int best = 0;
+            float bestD = float.MaxValue;
+            for (int i = 0; i < squashedSeeds.Length; i++)
+            {
+                float d = (squashedSeeds[i] - p).sqrMagnitude;
+                if (d < bestD) { bestD = d; best = i; }
+            }
+            return best;
+        }
+
+        Vector3 Squash(Vector3 x) => x + (grainSquash - 1f) * Vector3.Dot(grainAxis, x) * grainAxis;
+
+        static Vector3 Centroid(FractureVertex[] tris, int t) =>
+            ((Vector3)tris[t].position + (Vector3)tris[t + 1].position + (Vector3)tris[t + 2].position) / 3f;
+
+        static readonly ProfilerMarker AssembleMarker = new ProfilerMarker("Chaos.Voronoi.Assemble");
         static readonly ProfilerMarker BuildBodyMarker = new ProfilerMarker("Chaos.Voronoi.BuildBody");
 
         // 切れ端の集まりを1つの物にする。各三角形の「向こう側」を、この物の中の切れ端の番号に読み替えてから ConvexBodyBuilder に渡す
@@ -552,11 +656,11 @@ namespace ChaosHotel.Physics.Fracture
             foreach (int i in members)
             {
                 var slice = data[i];
-                var built = new ConvexBodyBuilder.Slice();
+                var built = new ConvexBodyBuilder.Slice { pristine = slice.pristine };
                 for (int t = 0; t + 2 < slice.surface.Length; t += 3)
                 {
                     int face = slice.surface[t].face;
-                    int target = face < 0 ? face : Resolve(slice.cell, face);
+                    int target = face < 0 ? face : Resolve(TargetCell(slice.cell, face, Centroid(slice.surface, t)), face);
                     built.Add(slice.surface[t], slice.surface[t + 1], slice.surface[t + 2], target);
                 }
                 int offset = 0;

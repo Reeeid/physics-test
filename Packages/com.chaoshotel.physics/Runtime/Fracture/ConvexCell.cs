@@ -33,6 +33,8 @@ namespace ChaosHotel.Physics.Fracture
         {
             public readonly List<FractureVertex> triangles = new List<FractureVertex>();
             public readonly List<int> targets = new List<int>(); // triangles.Count / 3 個
+            // 切らずにそのまま通した凸の塊(前回まとめ直して面も張り直した形のまま)。そのまま通した塊同士の統合と、面の張り直しを省く
+            public bool pristine;
 
             public void Add(FractureVertex a, FractureVertex b, FractureVertex c, int target)
             {
@@ -58,6 +60,7 @@ namespace ChaosHotel.Physics.Fracture
             public float volume;
             public Vector3 centroid;
             public bool alive = true;
+            public bool pristine;        // 前回の形のまま(→ Slice.pristine)。統合したら外す
             public int version;          // 中身が変わるたびに増やす(「統合できなかった組」の覚え書きを無効にするため)
 
             // 統合の判定に使う形(面の平面と頂点)。中身が変わったら作り直す
@@ -96,6 +99,7 @@ namespace ChaosHotel.Physics.Fracture
                 var g = new Group();
                 g.triangles.AddRange(slices[i].triangles);
                 g.targets.AddRange(slices[i].targets);
+                g.pristine = slices[i].pristine;
                 MeasureConvex(g.triangles, out g.volume, out g.centroid);
                 groups.Add(g);
                 groupOf[i] = i;
@@ -124,6 +128,8 @@ namespace ChaosHotel.Physics.Fracture
                         foreach (int b in neighbors)
                         {
                             var gb = groups[b];
+                            // 前回の形のまま同士は、前回の組み立てで統合できなかった組なので判定しない(大きな物の大半はこれ)
+                            if (ga.pristine && gb.pristine) continue;
                             long key = a < b ? ((long)a << 32) | (uint)b : ((long)b << 32) | (uint)a;
                             var versions = a < b ? (ga.version, gb.version) : (gb.version, ga.version);
                             if (failed.TryGetValue(key, out var seen) && seen == versions) continue;
@@ -167,7 +173,7 @@ namespace ChaosHotel.Physics.Fracture
             {
                 if (finalIndex[g] < 0) continue;
                 var group = groups[g];
-                SimplifyFaces(group, target => target < 0 ? target : finalIndex[groupOf[target]]);
+                if (!group.pristine) SimplifyFaces(group, target => target < 0 ? target : finalIndex[groupOf[target]]); // 前回の形のままなら張り直し済み
                 var local = new FractureVertex[group.triangles.Count];
                 for (int t = 0; t < group.targets.Count; t++)
                 {
@@ -281,9 +287,12 @@ namespace ChaosHotel.Physics.Fracture
             {
                 if (!simplify[k]) continue;
                 var hull = ConvexHull2D(points[k], planeNormals[k]);
-                if (hull.Count < 3)
+                if (hull.Count < 3 || !SameArea(points[k], hull))
                 {
-                    // 凸包が作れなかった(点が一直線など): 元の三角形に戻す
+                    // 凸包が作れなかった(点が一直線など)、または面が凸ではなかった: 元の三角形に戻す
+                    //   凸とみなして統合する時は 2mm まではみ出しを許すので、薄い切れ端を取り込むと、平面の上の面が
+                    //   L 字などのへこんだ形になることがある。凸包で張ると元より広い面になり、立体が閉じなくなる
+                    //   (体積が増え、次に切った時に切り口がおかしくなる)ので、面積が変わる時は張り直さない
                     for (int i = 0; i + 2 < points[k].Count; i += 3)
                     {
                         newTris.Add(points[k][i]); newTris.Add(points[k][i + 1]); newTris.Add(points[k][i + 2]);
@@ -302,6 +311,19 @@ namespace ChaosHotel.Physics.Fracture
             group.targets = newTargets;
             group.planes = null; // 判定用の形も作り直す
             group.points = null;
+        }
+
+        // 三角形(3頂点ずつ)の面積の合計と、凸包の扇形の面積が同じか(0.5% まで)。違えば、面が凸ではないか隙間がある
+        static bool SameArea(List<FractureVertex> triangles, List<FractureVertex> hull)
+        {
+            float before = 0f, after = 0f;
+            for (int i = 0; i + 2 < triangles.Count; i += 3)
+                before += Vector3.Cross((Vector3)triangles[i + 1].position - (Vector3)triangles[i].position,
+                    (Vector3)triangles[i + 2].position - (Vector3)triangles[i].position).magnitude;
+            for (int i = 1; i + 1 < hull.Count; i++)
+                after += Vector3.Cross((Vector3)hull[i].position - (Vector3)hull[0].position,
+                    (Vector3)hull[i + 1].position - (Vector3)hull[0].position).magnitude;
+            return Mathf.Abs(after - before) <= before * 0.005f + 1e-7f;
         }
 
         // 潰れた三角形が、張り直す平面の上にあるか(あれば消してよい。張り直した面に含まれる)
@@ -562,6 +584,7 @@ namespace ChaosHotel.Physics.Fracture
             a.planes = null; // 形が変わったので判定用の形は作り直す
             a.points = null;
             a.version++;
+            a.pristine = false;
             b.alive = false;
             b.planes = null;
             b.points = null;
