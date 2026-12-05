@@ -322,8 +322,9 @@ namespace ChaosHotel.Physics.Fracture
                 {
                     List<NativeArray<FractureVertex>> sources;
                     using (ToWorldMarker.Auto()) sources = ConvexCellsToWorld();
-                    // 凸の塊を1個ずつ切る。欠ける時は、衝突点から LocalSliceScale × 欠ける半径 に掛かる塊だけを切り、遠い塊はそのまま通す
-                    float sliceRadius = context.chipRadius > 0f ? context.chipRadius * LocalSliceScale : 0f;
+                    // 凸の塊を1個ずつ切る。欠ける時は、衝突点から localSliceScale × 欠ける半径 に掛かる塊だけを切り、遠い塊はそのまま通す
+                    var physicsSettings = fractureService != null ? fractureService.Settings : ChaosPhysicsSettings.Default;
+                    float sliceRadius = context.chipRadius > 0f ? context.chipRadius * physicsSettings.localSliceScale : 0f;
                     using (ScheduleMarker.Auto())
                         pendingTask.Schedule(sources, seeds, bounds, grain, settings.grainStretch, impactPoint, sliceRadius);
                 }
@@ -391,10 +392,6 @@ namespace ChaosHotel.Physics.Fracture
             float n = min * Mathf.Pow(1f + Mathf.Min(x, 1000f), 1.5f);
             return Mathf.Clamp(Mathf.RoundToInt(n), min, max);
         }
-
-        // 欠ける時に切り直す範囲(欠ける半径の何倍か)。種は欠ける半径の 1.5 倍の球に散らすので、その倍を取る
-        //   これより遠い凸の塊は切らずに前回の形のまま残す(大きな物を何度も欠けさせても、組み立てが当たった所の分だけで済む)
-        const float LocalSliceScale = 3f;
 
         // プロファイラの目印(割れる処理のどの段階が重いかを見分ける)
         static readonly ProfilerMarker ToWorldMarker = new ProfilerMarker("Chaos.Breakable.ToWorld");

@@ -60,12 +60,16 @@ using ChaosHotel.Physics;
 
 public class GameLifetimeScope : LifetimeScope
 {
+    [UnityEngine.SerializeField] ChaosPhysicsSettings physicsSettings; // 省略可(空なら既定値)
+
     protected override void Configure(IContainerBuilder builder)
     {
-        builder.RegisterChaosPhysics();
+        builder.RegisterChaosPhysics(physicsSettings);
     }
 }
 ```
+
+全体の調整値(処理の予算・破片の上限・建物が崩れる間合い)は `ChaosPhysicsSettings` アセットにまとめてあります(Assets > Create > Chaos Hotel > Physics Settings)。渡さなければ既定値です。
 
 `RegisterChaosPhysics()` がやること:
 

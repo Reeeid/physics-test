@@ -29,13 +29,22 @@
 ## 起動・DI
 
 ### GameLifetimeScope : LifetimeScope(ゲーム側)
-シーンに1つ置く。`builder.RegisterChaosPhysics()` を呼ぶだけ。
+シーンに1つ置く。`builder.RegisterChaosPhysics(physicsSettings)` を呼ぶだけ。
+- [Inspector] `physicsSettings`(`ChaosPhysicsSettings`。空なら既定値)
 
 ### ChaosPhysicsContainerBuilderExtensions(static、`ChaosHotel.Physics`)
-- `RegisterChaosPhysics(this IContainerBuilder)`:
+- `RegisterChaosPhysics(this IContainerBuilder, ChaosPhysicsSettings settings = null)`:
+  - 設定をインスタンスとして登録する(null なら `ChaosPhysicsSettings.Default`)。サービスはコンストラクタで受け取る
   - `FractureService` / `StructureService` / `HealthService` を `RegisterEntryPoint().AsSelf()` で登録する
   - コンテナができたら `ChaosPhysicsServices` にサービスを置き、シーン内の `Breakable` / `StructuralMember` / `Health` へ注入する
   - スコープが破棄されたら `ChaosPhysicsServices` を空にする
+
+### ChaosPhysicsSettings : ScriptableObject(`ChaosHotel.Physics`)
+シーン全体の調整値(素材ごとの値は `FractureMaterialProfile`、部品ごとの値は各コンポーネント)。Assets > Create > Chaos Hotel > Physics Settings で作る。
+- [Inspector] `maxBreaksPerFrame`(20。1フレームに割り始める件数)、`startBudgetMs`(2。割り始めに使う時間)、`stepBudgetMs`(2。割れる途中の物を進める時間)
+- [Inspector] `maxDebris`(500。残せる破片の数)、`localSliceScale`(3。欠ける時に切り直す範囲 = 欠ける半径の何倍か。0 なら全体)
+- [Inspector] `minFallDelay` / `maxFallDelay`(0.15 / 0.45。支えを失ってから落ちるまでのきしみの秒数)
+- `static Default`: アセットを渡さなかった時の既定値(実行中に1つ作る)
 
 ### ChaosPhysicsServices(static、`ChaosHotel.Physics`)
 サービスの static な参照。`[Inject]` が届かない物(実行中に Instantiate した物、起動時に非アクティブだった物)が拾う。
@@ -109,8 +118,10 @@
 - `fragments`(外れて飛んだ破片)、`remains`(欠ける壊れ方で残った塊。全体が砕けた時は空)、`Chipped`(remains があるか)
 
 ### FractureService  [Service]
-- 定数: `MaxBreaksPerFrame = 20`(1フレームに始める件数)、`StartBudgetMs = 2`(始めるのに使う時間)、`StepBudgetMs = 2`(割れる途中の物を進める時間)、`MaxDebris = 500`
-- `Request(Breakable)`: 破壊の順番待ちに積む
+- `[Inject] FractureService(ChaosPhysicsSettings)`(引数なしなら既定値)。予算と破片の上限は設定から読む
+- `MaxDebris`(設定の `maxDebris`)、`DebrisCount` / `QueuedCount` / `InFlightCount`
+- `internal Settings`
+- `internal Request(Breakable)`: 破壊の順番待ちに積む
 - `internal TrackInFlight(Breakable)`: 割れる途中の物として登録する(BeginBreak が呼ぶ)
 - `QueuedCount`、`InFlightCount`
 - `RegisterDebris(FragmentResources)` / `UnregisterDebris(FragmentResources)`: 破片数の上限の管理。超えたら古い順に Destroy する

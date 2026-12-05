@@ -6,8 +6,11 @@ using ChaosHotel.Physics;
 // 登録と注入の中身はパッケージ側(ChaosHotel.Physics の RegisterChaosPhysics)にまとめてある
 public class GameLifetimeScope : LifetimeScope
 {
+    [UnityEngine.Tooltip("全体の調整値(処理の予算・破片の上限・崩れる間合い)。空なら既定値")]
+    [UnityEngine.SerializeField] ChaosPhysicsSettings physicsSettings;
+
     protected override void Configure(IContainerBuilder builder)
     {
-        builder.RegisterChaosPhysics();
+        builder.RegisterChaosPhysics(physicsSettings);
     }
 }

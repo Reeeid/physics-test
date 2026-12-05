@@ -14,8 +14,11 @@ namespace ChaosHotel.Physics.Structure
     // 詳しくは docs/physics/04_structure_graph.md
     public class StructureService : ITickable
     {
-        const float MinFallDelay = 0.15f; // 支えを失ってから落ちるまで(きしむ時間)
-        const float MaxFallDelay = 0.45f;
+        readonly ChaosPhysicsSettings settings; // 支えを失ってから落ちるまで(きしむ時間)の幅など
+
+        [VContainer.Inject]
+        public StructureService(ChaosPhysicsSettings settings) => this.settings = settings != null ? settings : ChaosPhysicsSettings.Default;
+        public StructureService() : this(null) { }
 
         public static bool DebugLog = false; // 落ちた理由をConsoleに出す(調整中だけtrueに)
 
@@ -110,7 +113,7 @@ namespace ChaosHotel.Physics.Structure
 
                 if (DebugLog) Debug.Log($"[Structure] {(n.IsSupported ? "支えを失った" : "支え無し")} {n.member.name}", n.member);
                 n.member.fallScheduled = true;
-                falling.Add((n.member, Time.time + Random.Range(MinFallDelay, MaxFallDelay)));
+                falling.Add((n.member, Time.time + Random.Range(settings.minFallDelay, Mathf.Max(settings.minFallDelay, settings.maxFallDelay))));
                 lostThisTick.Add(n.member);
             }
             if (lostThisTick.Count > 0)

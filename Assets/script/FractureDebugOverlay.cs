@@ -29,7 +29,7 @@ public class FractureDebugOverlay : MonoBehaviour
         var fracture = ChaosPhysicsServices.Fracture;
         string text = $"frame {smoothedMs:F1} ms  (max {peak:F1} ms / {peakWindow:F0}s)";
         text += fracture != null
-            ? $"\nqueued {fracture.QueuedCount}  in-flight {fracture.InFlightCount}  debris {fracture.DebrisCount}/{ChaosHotel.Physics.Fracture.FractureService.MaxDebris}"
+            ? $"\nqueued {fracture.QueuedCount}  in-flight {fracture.InFlightCount}  debris {fracture.DebrisCount}/{fracture.MaxDebris}"
             : "\nFractureService なし(LifetimeScope が無い)";
         text += "\nLMB: grab  RMB: shoot  wheel: bullet speed  F: fly/walk  Esc: cursor";
         GUI.Label(new Rect(10, 10, 460, 64), text, GUI.skin.box);

@@ -61,7 +61,7 @@
 | pullable | true | プレイヤーが掴んで引き抜けるか |
 | showGizmo | true | Play中、Scene ビューに支えの状態を表示 |
 
-コード内の定数: 接触とみなす隙間3cm(`StructureGraph.ContactTolerance`)、横付けの段数2(`MaxLateralHops`)、落ちるまでのきしみ0.15〜0.45秒(`StructureService`)。
+コード内の定数: 接触とみなす隙間3cm(`StructureGraph.ContactTolerance`)、横付けの段数2(`MaxLateralHops`)、落ちるまでのきしみ0.15〜0.45秒は `ChaosPhysicsSettings.minFallDelay` / `maxFallDelay` で変えられる。
 
 ## Grabber
 
@@ -75,9 +75,11 @@
 
 | 項目 | 既定 | 意味 |
 |---|---|---|
-| FractureService.MaxBreaksPerFrame | 20 | 1フレームに始める破壊の数 |
-| FractureService.StepBudgetMs | 2 | 割れる途中の物(メッシュ作成・入れ替え)を進めるのに使ってよい、1フレームあたりの時間(ms) |
-| FractureService.MaxDebris | 500 | シーンに残せる破片の数。超えたら古い順に消す |
+| ChaosPhysicsSettings.maxBreaksPerFrame | 20 | 1フレームに始める破壊の数 |
+| ChaosPhysicsSettings.startBudgetMs | 2 | 割り始める(ジョブの入力を用意して投げる)のに使ってよい、1フレームあたりの時間(ms) |
+| ChaosPhysicsSettings.stepBudgetMs | 2 | 割れる途中の物(メッシュ作成・入れ替え)を進めるのに使ってよい、1フレームあたりの時間(ms) |
+| ChaosPhysicsSettings.maxDebris | 500 | シーンに残せる破片の数。超えたら古い順に消す |
+| ChaosPhysicsSettings.localSliceScale | 3 | 欠ける時に切り直す範囲(欠ける半径の何倍か)。0 なら毎回全体を切り直す |
 
 破片が消える時は、その破片のメッシュ(見た目用・当たり判定用)も破棄する。マテリアルは1回の破壊で1つを全破片で共有し、使っている破片が全部消えたら破棄する(`FragmentResources`)。
 

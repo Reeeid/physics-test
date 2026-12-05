@@ -10,12 +10,16 @@ namespace ChaosHotel.Physics
     //
     //   public class GameLifetimeScope : LifetimeScope
     //   {
-    //       protected override void Configure(IContainerBuilder builder) => builder.RegisterChaosPhysics();
+    //       [SerializeField] ChaosPhysicsSettings settings; // 省略可(無ければ既定値)
+    //       protected override void Configure(IContainerBuilder builder) => builder.RegisterChaosPhysics(settings);
     //   }
     public static class ChaosPhysicsContainerBuilderExtensions
     {
-        public static void RegisterChaosPhysics(this IContainerBuilder builder)
+        public static void RegisterChaosPhysics(this IContainerBuilder builder, ChaosPhysicsSettings settings = null)
         {
+            // 全体の調整値。サービスがコンストラクタで受け取る
+            builder.RegisterInstance(settings != null ? settings : ChaosPhysicsSettings.Default);
+
             // ITickableとして毎フレーム動かしつつ、各コンポーネントからも参照できるよう自分の型でも登録する
             builder.RegisterEntryPoint<FractureService>().AsSelf();
             builder.RegisterEntryPoint<StructureService>().AsSelf();
