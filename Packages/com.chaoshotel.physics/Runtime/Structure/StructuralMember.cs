@@ -33,6 +33,35 @@ namespace ChaosHotel.Physics.Structure
         public bool IsDetached { get; private set; }
         public bool IsFalling => fallScheduled && !IsDetached; // 支えを失って、落ちるまでのきしみ中
 
+        // 支えを失った(きしみ始めた)時。少し後に Detached が続く。きしむ音・ほこりなどに使う
+        public event System.Action<StructuralMember> SupportLost;
+        // 構造から外れて落ち始めた時(支えを失った後のきしみが終わった、または Detach が呼ばれた)
+        public event System.Action<StructuralMember> Detached;
+        // どの部材でも呼ばれる版(全体を見たい側用)
+        public static event System.Action<StructuralMember> AnySupportLost;
+        public static event System.Action<StructuralMember> AnyDetached;
+
+        // ドメインをリロードしない設定では static が前回の Play から残るので、Play の開始時に空にする
+        [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
+        static void ResetStatics()
+        {
+            AnySupportLost = null;
+            AnyDetached = null;
+        }
+
+        // StructureService が支えを失ったと判定した時に呼ぶ
+        internal void NotifySupportLost()
+        {
+            Raise(SupportLost);
+            Raise(AnySupportLost);
+        }
+
+        // 購読者の例外で構造の処理が止まらないようにする
+        void Raise(System.Action<StructuralMember> handler)
+        {
+            try { handler?.Invoke(this); } catch (System.Exception e) { Debug.LogException(e, this); }
+        }
+
         internal StructureGraph.Node node; // StructureServiceが管理する、グラフ上の自分
         internal bool fallScheduled;
 
@@ -112,6 +141,8 @@ namespace ChaosHotel.Physics.Structure
             body.useGravity = true;
             body.WakeUp();
             if (GetComponent<Grabbable>() == null) gameObject.AddComponent<Grabbable>(); // 落ちた部材は残骸として拾える
+            Raise(Detached);
+            Raise(AnyDetached);
         }
 
         // 子オブジェクトも含めた、トリガーでないコライダー全体の外形(エディタのつながり表示からも使う)

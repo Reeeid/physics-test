@@ -1,3 +1,4 @@
+using System;
 using System.Collections;
 using System.Collections.Generic;
 using Unity.Collections;
@@ -59,6 +60,19 @@ namespace ChaosHotel.Physics.Fracture
         [HideInInspector] public int splitDepth = 0; // この物体が何回目の分割で生まれたか(元の物体は0)
 
         public bool IsBroken => broken;
+
+        // 割れた・欠けた時(破片と残った塊を生成し、元の物体が消える直前)に呼ばれる。音・エフェクト・スコアなどゲーム側が使う
+        //   すでに破片のもの(isFragment)が壊れて消える時も呼ばれる(fragments・remains は空)
+        public event Action<Breakable, BreakInfo> Broken;
+        // どの Breakable が割れても呼ばれる(全体を見たい側用。Health.AnyDamaged と同じ考え方)
+        public static event Action<Breakable, BreakInfo> AnyBroken;
+
+        // ドメインをリロードしない設定では static が前回の Play から残るので、Play の開始時に空にする(Health と同じ)
+        [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
+        static void ResetStatics()
+        {
+            AnyBroken = null;
+        }
         // 実際に使う素材設定(プロファイル未設定なら既定値)
         public FractureMaterialProfile Profile => profile != null ? profile : FractureMaterialProfile.GetDefault(fragmentMaterial);
 
@@ -236,6 +250,16 @@ namespace ChaosHotel.Physics.Fracture
             if (isFragment)
             {
                 // すでに破片のものがもう一度壊れた場合は、新しい破片は作らずただ消える
+                RaiseBroken(new BreakInfo
+                {
+                    impactPoint = transform.TransformPoint(pendingLocalImpact),
+                    impulse = transform.TransformDirection(pendingLocalImpulse),
+                    excessEnergy = Mathf.Max(0f, pendingExcess),
+                    volume = knownVolume,
+                    profile = Profile,
+                    fragments = Array.Empty<GameObject>(),
+                    remains = Array.Empty<GameObject>(),
+                });
                 Destroy(gameObject);
                 return;
             }
@@ -424,11 +448,23 @@ namespace ChaosHotel.Physics.Fracture
                     bakeIds.Dispose();
 
                     // 全部そろってから、元の物体と破片を同じフレームで一斉に入れ替える
+                    List<GameObject> fragments, remains;
                     using (SpawnMarker.Auto())
                     {
-                        SpawnPieces(pendingPieces, pendingColliders, context);
-                        if (pendingParts != null && pendingParts.Count > 0) SpawnParts(pendingParts, context);
+                        fragments = SpawnPieces(pendingPieces, pendingColliders, context);
+                        remains = pendingParts != null && pendingParts.Count > 0 ? SpawnParts(pendingParts, context) : new List<GameObject>();
                     }
+                    Quaternion moved = transform.rotation * Quaternion.Inverse(context.rotationAtBreak); // 割れる計算の間に回った分
+                    RaiseBroken(new BreakInfo
+                    {
+                        impactPoint = transform.position + moved * (context.impactPoint - context.positionAtBreak),
+                        impulse = moved * context.impulse,
+                        excessEnergy = context.excessEnergy,
+                        volume = context.volumeAtBreak,
+                        profile = Profile,
+                        fragments = fragments,
+                        remains = remains,
+                    });
                     pendingPieces = null; // 破片に渡したので、OnDestroy で破棄しないように
                     pendingColliders = null;
                     pendingParts = null;
@@ -496,8 +532,9 @@ namespace ChaosHotel.Physics.Fracture
 
         // 計算済みの破片を生成して、元の物体と入れ替える
         // 計算は割れた瞬間の姿勢で行っているので、その後に移動・回転した分を破片に反映する(同じフレームなら変化なし)
-        void SpawnPieces(List<FracturePiece> pieces, List<Mesh[]> colliders, BreakContext context)
+        List<GameObject> SpawnPieces(List<FracturePiece> pieces, List<Mesh[]> colliders, BreakContext context)
         {
+            var spawned = new List<GameObject>(pieces.Count);
             Quaternion deltaRotation = transform.rotation * Quaternion.Inverse(context.rotationAtBreak);
             Vector3 MoveToNow(Vector3 p) => transform.position + deltaRotation * (p - context.positionAtBreak);
 
@@ -548,9 +585,11 @@ namespace ChaosHotel.Physics.Fracture
                 });
                 fragment.GetComponent<FragmentResources>().TrackAsDebris(fractureService); // 破片数の上限に数える
                 ConfigureChild(fragment, piece, context);
+                spawned.Add(fragment);
             }
 
             material.Release();
+            return spawned;
         }
 
         // 欠ける壊れ方で残った塊を生成する(元の物体の代わりとして、同じ名前・レイヤーで残る)
@@ -559,8 +598,9 @@ namespace ChaosHotel.Physics.Fracture
         //   ・動いていた物 → 塊も全部動く(元の速度を引き継ぐ)
         //   ・動かない物(Rigidbody 無し・Kinematic) → 一番下の塊だけがその場に残り、他は落ちる(支えの情報が無いので、下にある物が立っていた所とみなす)
         // 塊は同じ物の続きなので、分割回数(splitDepth)は増やさない。一番長い辺が minSplitSize 未満になったら、もう欠けない
-        void SpawnParts(List<FracturePart> parts, BreakContext context)
+        List<GameObject> SpawnParts(List<FracturePart> parts, BreakContext context)
         {
+            var spawned = new List<GameObject>(parts.Count);
             Quaternion deltaRotation = transform.rotation * Quaternion.Inverse(context.rotationAtBreak);
             Vector3 MoveToNow(Vector3 p) => transform.position + deltaRotation * (p - context.positionAtBreak);
 
@@ -592,6 +632,7 @@ namespace ChaosHotel.Physics.Fracture
                 var part = parts[i];
                 Vector3 centerNow = MoveToNow(part.center);
                 var go = new GameObject(name);
+                spawned.Add(go);
                 go.layer = gameObject.layer;
                 go.tag = gameObject.tag;
                 go.transform.SetParent(transform.parent, true);
@@ -664,6 +705,14 @@ namespace ChaosHotel.Physics.Fracture
 
             // 構造グラフで、元の部材を残った塊に置き換える(同じフレームで。間に「支えを失った」判定が挟まらないように)
             if (structural) member.Service.Replace(member, newMembers);
+            return spawned;
+        }
+
+        // 購読者の例外で割れる処理(元の物体の破棄など)が止まらないようにする
+        void RaiseBroken(BreakInfo info)
+        {
+            try { Broken?.Invoke(this, info); } catch (Exception e) { Debug.LogException(e, this); }
+            try { AnyBroken?.Invoke(this, info); } catch (Exception e) { Debug.LogException(e, this); }
         }
 
         // 破片がさらに割れるかどうかを決めて、割れるならBreakableを付ける

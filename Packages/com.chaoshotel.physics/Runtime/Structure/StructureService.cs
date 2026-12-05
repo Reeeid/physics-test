@@ -79,6 +79,11 @@ namespace ChaosHotel.Physics.Structure
             dirty = true; // 支えが1つ減った → 次のTickでたどり直す
         }
 
+        // 1回の計算で支えを失った部材をまとめて知らせる(連鎖して崩れる時は、柱1本で何十個も一度に来る)
+        //   カメラの揺れ・崩落の音の大きさなどを、崩れた量で決めたい時に使う。リストは次の計算で使い回すので、取っておくならコピーする
+        public event System.Action<IReadOnlyList<StructuralMember>> SupportLost;
+        readonly List<StructuralMember> lostThisTick = new List<StructuralMember>();
+
         static readonly ProfilerMarker DiscoverMarker = new ProfilerMarker("Chaos.Structure.Discover");
         static readonly ProfilerMarker SolveMarker = new ProfilerMarker("Chaos.Structure.Solve");
 
@@ -98,6 +103,7 @@ namespace ChaosHotel.Physics.Structure
             dirty = false;
 
             using (SolveMarker.Auto()) graph.Solve();
+            lostThisTick.Clear();
             foreach (var n in graph.Nodes)
             {
                 if (!n.ShouldFall || n.member.fallScheduled) continue;
@@ -105,6 +111,12 @@ namespace ChaosHotel.Physics.Structure
                 if (DebugLog) Debug.Log($"[Structure] {(n.IsSupported ? "支えを失った" : "支え無し")} {n.member.name}", n.member);
                 n.member.fallScheduled = true;
                 falling.Add((n.member, Time.time + Random.Range(MinFallDelay, MaxFallDelay)));
+                lostThisTick.Add(n.member);
+            }
+            if (lostThisTick.Count > 0)
+            {
+                foreach (var member in lostThisTick) member.NotifySupportLost();
+                try { SupportLost?.Invoke(lostThisTick); } catch (System.Exception e) { Debug.LogException(e); }
             }
         }
 

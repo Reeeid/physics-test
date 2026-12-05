@@ -94,11 +94,19 @@
 - `static ComputeBreakEnergy(FractureMaterialProfile, float volume, float multiplier = 1)`: `toughness × volume^(2/3) × multiplier`
 - `[Inject] Construct(FractureService, HealthService)`。FractureService が渡されていなければ、Start と割れる時に `ChaosPhysicsServices.Fracture` から拾う
 - `ForceBreak(Vector3 worldPoint, float excessEnergy = -1, Vector3 impulse = default)`: 体力に関係なく割る(FractureService の順番待ちに入る)。余りを渡すと破片の数と弾く速さに使う。省略なら `fragmentCount` で弾かない。`impulse`(この物が押される向きの力積)を渡すと、止まっている物なら衝突点の近くの破片をその向きに押し出す
+- イベント(購読者の例外は Console に出すだけで、割れる処理は止めない):
+  - `Broken`(`Action<Breakable, BreakInfo>`): 割れた・欠けた時。破片と残った塊を生成した直後、元の物体が消える直前。すでに破片のもの(`isFragment`)が消える時も呼ぶ(リストは空)
+  - `static AnyBroken`: どの Breakable でも呼ばれる。Play の開始時に空にする
 - `internal BeginBreak()`: FractureService から呼ばれ、割れる処理を始める
 - `internal StepBreak()` → `StepResult`(`Waiting` / `Progressed` / `Finished`): 割れる処理を1段階進める(計算中 → 下ごしらえ → 入れ替え)。FractureService が時間の予算内で呼ぶ。サービスが無いシーンでは自分のコルーチンが毎フレーム呼ぶ
 - `internal hasSolidFrame` / `localToSolid`: 立体テクスチャの座標の基準(破片には親が設定する)
 - `internal convexCells` / `knownVolume`: 割れてできた物の形(凸の塊の集まり)と体積(破片・残った塊には親が設定する)。あれば次に割る時に見た目のメッシュの代わりに使う
 - Health / ImpactDamage は RequireComponent で必ず付いている前提で、GetComponent で取るだけ(`AddComponent<Breakable>()` の直後でも取れる)
+
+### struct BreakInfo
+`Breakable.Broken` で渡す情報。座標は破片を生成した時点のワールド座標。
+- `impactPoint`、`impulse`(割った衝突の力積。不明なら 0)、`excessEnergy`(余ったエネルギー J)、`volume`(割れる前の体積)、`profile`(素材)
+- `fragments`(外れて飛んだ破片)、`remains`(欠ける壊れ方で残った塊。全体が砕けた時は空)、`Chipped`(remains があるか)
 
 ### FractureService  [Service]
 - 定数: `MaxBreaksPerFrame = 20`(1フレームに始める件数)、`StartBudgetMs = 2`(始めるのに使う時間)、`StepBudgetMs = 2`(割れる途中の物を進める時間)、`MaxDebris = 500`
@@ -202,6 +210,8 @@
 - プロパティ: `WorldBounds`、`IsDetached`、`IsFalling`(きしみ中)
 - `[Inject] Construct(StructureService)`。渡されていなければ Start で `ChaosPhysicsServices.Structure` から拾う(それでも無ければ警告)
 - `Detach()`: 構造から外して物理で落とす(Grabber が掴んだ時にも呼ぶ)
+- イベント: `SupportLost`(支えを失ってきしみ始めた)、`Detached`(構造から外れて落ち始めた)、`static AnySupportLost` / `AnyDetached`(どの部材でも。Play の開始時に空にする)
+- `internal NotifySupportLost()`: StructureService が呼ぶ
 - `internal PrepareAsReplacement(StructureService)`: 欠けて残った塊として、Start を待たずに登録できる状態にする(外形は見た目から)
 - `internal Service`: 使っている StructureService
 - `static ComputeBounds(GameObject)`: トリガー以外のコライダー全体の AABB
@@ -221,8 +231,9 @@
 
 ### StructureService  [Service]
 - `static DebugLog`(false。true で落ちた理由を Console に出す。Play の開始時に false に戻す)
-- `Nodes`、`Register(StructuralMember)`、`Unregister(StructuralMember)`
-- `Replace(StructuralMember original, IReadOnlyList<StructuralMember> parts)`: 欠けて残った塊で元の部材を置き換える(支えの種類・最初の支えの数を引き継ぐ)
+- `event SupportLost`(`Action<IReadOnlyList<StructuralMember>>`): 1回の計算で支えを失った部材をまとめて知らせる(連鎖の規模。リストは使い回すので、取っておくならコピー)
+- `internal Nodes`、`internal Register(StructuralMember)`、`internal Unregister(StructuralMember)`
+- `internal Replace(StructuralMember original, IReadOnlyList<StructuralMember> parts)`: 欠けて残った塊で元の部材を置き換える(支えの種類・最初の支えの数を引き継ぐ)
 
 ### StructureGizmos(static)  **(internal)**
 `NodeColor(node)`、`DrawNode(node, falling)`、色の定数(Anchor / Supported / SupportedLarge / Hanging / Unsupported / BearingLine / LateralLine)
